@@ -69,6 +69,7 @@ STAGES: list[tuple[str, str]] = [
     ("has_open", "Open signal exists"),
     ("duplicate", "Already saved"),
     ("deleted_before", "Deleted once — not reopened"),
+    ("market_off", "Strategy closed for this market (4H non-crypto, 29.11)"),
     ("c2_open", "Waiting for C2 close"),
     ("waiting", "Signal opened"),
     ("week_close", "Cancelled at week close"),
@@ -1367,8 +1368,18 @@ def note(
                 _refreeze_at_c2_close(rec, stage, now, why="signal")
                 changed = True
             elif (c2_closed is True and rec.get("pre_c2") is None and _levels_c2_open(rec)
-                  and stage != SIGNAL_STAGE and rec.get("outcome") != "signal"):
-                _refreeze_at_c2_close(rec, stage, now, why="c2_close")
+                  and stage != SIGNAL_STAGE and rec.get("outcome") != "signal"
+                  and entry is not None and sl is not None and tp is not None):
+                # 28.11 (kullanici; CADJPY 1D #94): seviyeler C2 kapanisinda AYNIYSA takip SIFIRLANMAZ -- eskiden
+                # sifirlaniyordu, C2 icinde cozulmus sonuc (TP) siliniyor ve ayni seviyelerle ikinci bir dolum sonradan
+                # SL yaziyordu (aynı seviyeli 1D satirlarinin 14'unde TP<->SL degisti). Seviyeler kesin sayilir: pre_c2
+                # isaret olarak yazilir (`levels_final`), kol izlenmez (o = "same"). Seviyesiz degerlendirmede beklenir.
+                if _differs(rec, entry, sl, tp):
+                    _refreeze_at_c2_close(rec, stage, now, why="c2_close")
+                else:
+                    rec["pre_c2"] = {"at": _iso(now), "why": "c2_same", "entry": rec.get("entry"), "sl": rec.get("sl"),
+                                     "tp": rec.get("tp"), "rr": rec.get("rr"), "levels_at": _iso(rec.get("levels_at")),
+                                     "o": "same"}
                 changed = True
         if market:
             rec["market_type"] = market

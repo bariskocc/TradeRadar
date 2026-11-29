@@ -2952,7 +2952,10 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_min_rr,
     ),
     WatchItem(
-        key="segment_4h", status="open", started="03.10", onem=1,
+        key="segment_4h", status="done", started="03.10", onem=1,
+        result="(29.11) KAPANDI — 4H KRİPTO DIŞI KAPATILDI (kullanıcı kararı): 23 gerçek işlem −7.3R, dolan FX sinyali 3 TP / 14 SL; "
+               "Journal'ın iyi 'TP önce' oranı dolmadan TP'ye gidenlerden. 4H yalnız kripto sinyal açar, kripto dışı Journal'da "
+               "`market_off` olarak ölçülür (scanner.D4_NON_CRYPTO_ENABLED).",
         title="Hangi segment kazanıyor: 4H kripto mu, 4H FX mi?",
         trigger="taze (levels_at ≥ 04.10) temiz, kapıyı geçmiş 4H setupta kripto 60 / FX-metal-endeks 30 çözülmüş: "
                 "bir segment düz TP/SL'de ≤ −0.2 R/setup ve canlı kapalı işlemde de eksideyse o segmenti kısma / "
@@ -3715,7 +3718,7 @@ ITEMS: list[WatchItem] = [
         key="smt_segment", status="open", started="02.10", onem=1,
         title="SMT +2 — segment bazında (altcoin / BTC-ETH / FX)",
         trigger="24.10 KARAR (kullanıcı, 60 beklenmeden): 4H altcoin SMT +2 → +1; 29.10 KARAR: altcoin +1 → 0 (karar bandında "
-                "SMT'li %48 / SMT'siz %69 TP önce, p 0.01, iki yarıda). Sürüyor: FX / BTC-ETH. "
+                "SMT'li %48 / SMT'siz %69 TP önce, p 0.01, iki yarıda). Sürüyor: FX / BTC-ETH (29.11: 4H FX kapatıldı — FX yalnız 1D'de okunur). "
                 "YALNIZ 02.10+ veri: segment × strateji karar bandında (SMT hariç skor 5–6; 4H altcoin 6–6) taraf başına 60 "
                 "çözülmüş + iki zaman yarısı aynı yön + tek yönlü p < 0.10: SMT'li ≥ 0.15 R/setup kötüyse o segmentte "
                 "puanı kaldırma/düşürme önerisi (önce 'SMT doğru tanımla' sonucuna bakılır); |fark| < 0.15 etkisiz",

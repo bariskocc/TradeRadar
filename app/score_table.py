@@ -378,6 +378,9 @@ def _filter_rows(strategy: str) -> list[dict]:
          "on": bool(sc.REQUIRE_CRT_MID_INVALIDATION), "off_note": "Kapalı (10.09)"},
         {"group": "Kapı", "label": f"Retest anında skor ≥ {lim['min']} (SMT dahil, 04.10)" + (f" · altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}" if strategy == "1d" else ""),
          "stage": "missed_quality", "on": True},
+        {"group": "Kapı", "label": "4H'te yalnız kripto sinyal açılır — FX / metal / endeks / petrol kapalı, yalnız ölçülür (29.11)",
+         "stage": "market_off", "on": strategy == "4h" and not sc.D4_NON_CRYPTO_ENABLED,
+         "off_note": "Yok — bütün marketler açık"},
         {"group": "Kapı", "label": f"Retest {backfill} LTF mumundan eski olmamalı", "stage": "stale", "on": True},
         # --- Dolum ---
         {"group": "Dolum", "label": "C2 kapanmadan sinyal / dolum yok", "stage": None,

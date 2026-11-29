@@ -60,6 +60,7 @@ _GATES = [
     ("has_open", "Sembolde açık sinyal", "Aynı sembol ve stratejide açık sinyal vardı"),
     ("duplicate", "Zaten kayıtlı", "Aynı setup daha önce kaydedilmişti"),
     ("deleted_before", "Bir kez silinmiş", "Aynı CRT'nin sinyali bir kez silinmişti, yeniden açılmadı"),
+    ("market_off", "4H kripto dışı kapalı", "Bütün kapıları geçti ama 4H'te kripto dışı sinyal açılmıyor (29.11) — yalnız ölçüm"),
     ("c2_open", "C2 kapanmadan bozuldu", "C2 kapanışı beklenirken setup geçerliliğini yitirdi"),
     ("waiting", "Sinyal dolmadan silindi", "Sinyal açıldı ama emir dolmadan silindi (nedeni listede)"),
     ("week_close", "Hafta kapanışında iptal", "Cuma kapanışında dolmamış setup iptal edildi"),
@@ -219,7 +220,9 @@ def _base_filters(tf: str, market: str, days: int, symbol: str) -> list:
 async def _signal_reference(db: AsyncSession, tf: str, market: str, days: int) -> dict:
     """Ayni donemde gercekten acilan sinyaller (kapanis zamanina gore): W/L/BE + gercek R -- kiyas icin."""
     flt = [Signal.closed_at.is_not(None), Signal.result.is_not(None),
-           or_(Signal.timeframe.is_(None), Signal.timeframe != "1w")]   # 22.11: 1W kapatildi
+           or_(Signal.timeframe.is_(None), Signal.timeframe != "1w"),   # 22.11: 1W kapatildi
+           # 29.11: 4H kripto disi kapatildi, gecmis sinyalleri gizli (main._visible_tf ile ayni kural)
+           or_(func.coalesce(Signal.timeframe, "4h") != "4h", func.coalesce(Signal.market_type, "crypto") == "crypto")]
     if tf != "all":
         flt.append(Signal.timeframe == tf)
     if market == "crypto":

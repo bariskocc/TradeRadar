@@ -105,11 +105,27 @@ scan_state: dict = {"running": False, "last_run": None, "last_result": None}
 # Radar, Calendar, Analytics, Journal, Eliminated, Potential, Score Table, Charts isaretleri) ve TOPLAM R'den cikar.
 # Kayitlar DB'de duruyor. 1H (28.09 kapali) bu listede DEGIL: gecmis islemleri sayilmaya devam ediyor.
 HIDDEN_TFS = ("1w",)
+# 29.11 (kullanici): 4H kripto disi (FX + metal + endeks + petrol) kapatildi (scanner.D4_NON_CRYPTO_ENABLED) -- gecmis sinyalleri
+# de ayni sekilde her yerden ve TOPLAM R'den cikar. Journal olcmeye devam eder (Journal / Eliminated sayfalari gostermeye devam).
+HIDDEN_TF_NON_CRYPTO = ("4h",)
 
 
 def _visible_tf():
-    """Sinyal sorgularina eklenen kosul: gizli strateji (1W) disi. timeframe NULL = eski 4H kayit."""
-    return or_(Signal.timeframe.is_(None), Signal.timeframe.notin_(HIDDEN_TFS))
+    """Sinyal sorgularina eklenen kosul: gizli strateji (1W) ve gizli strateji x kripto disi (4H FX) disi.
+    timeframe NULL = eski 4H kayit; market_type NULL = kripto (kolon varsayilani)."""
+    tf = func.coalesce(Signal.timeframe, "4h")
+    return and_(
+        tf.notin_(HIDDEN_TFS),
+        or_(tf.notin_(HIDDEN_TF_NON_CRYPTO), func.coalesce(Signal.market_type, "crypto") == "crypto"),
+    )
+
+
+def _visible_signal(s) -> bool:
+    """`_visible_tf`'nin Python karsiligi (bellekteki Signal nesnesi icin)."""
+    tf = s.timeframe or "4h"
+    if tf in HIDDEN_TFS:
+        return False
+    return tf not in HIDDEN_TF_NON_CRYPTO or (s.market_type or "crypto") == "crypto"
 
 
 def _parse_tf(raw: str | None) -> str:
@@ -170,6 +186,7 @@ RADAR_STATE_META = {
     "corr_open":      {"label": "Correlated pair open",       "color": "purple", "rank": 8},
     "duplicate":      {"label": "Setup already saved",        "color": "purple", "rank": 9},
     "deleted_before": {"label": "Deleted once (not reopened)", "color": "purple", "rank": 9},
+    "market_off":     {"label": "4H closed for non-crypto (setup only)", "color": "dim", "rank": 9},
     "low_quality":    {"label": "Low quality (score<7)",      "color": "gray",   "rank": 10},
     "no_confirm":     {"label": "No key level / strong CISD", "color": "gray",   "rank": 10},
     # detect_crt_setup'in setup'a cevirmeden eledigi CRT (setup yoksa en guncel adayin nedeni).
@@ -594,7 +611,7 @@ async def _period_activity(db: AsyncSession, start: datetime, end: datetime) -> 
     )).scalar() or 0
     filled = (await db.execute(
         select(func.count()).select_from(Signal)
-        .where(Signal.entry_filled_time >= s0, Signal.entry_filled_time < e0)
+        .where(Signal.entry_filled_time >= s0, Signal.entry_filled_time < e0, _visible_tf())
     )).scalar() or 0
     since = _utc((await db.execute(select(func.min(SetupJournal.first_seen)))).scalar())
     return {
@@ -607,8 +624,43 @@ async def _period_activity(db: AsyncSession, start: datetime, end: datetime) -> 
     }
 
 
+def _monthly_breakdown(tf: str, closed, now: datetime) -> list[dict]:
+    """29.11 (kullanici): kartin "Monthly" bolumu -- strateji x market icin ay ay W / L / BE + R.
+
+    Dashboard kurallariyla ayni: islem KAPANDIGI aya (TSI) sayilir, W/L/BE `_trade_outcome`, R = `rr_value`.
+    `offset` = Calendar sayfasinin ay ofseti (0 = bu ay) -- hucre o ayin takvimine baglanir.
+    """
+    cur = now.astimezone(_TSI)
+    months: dict[tuple[int, int], dict] = {}
+    for ca, s in closed:
+        if (s.timeframe or "4h") != tf:
+            continue
+        t = ca.astimezone(_TSI)
+        key = (t.year, t.month)
+        mk = "crypto" if (s.market_type or "crypto") == "crypto" else "fx"
+        row = months.setdefault(key, {})
+        cell = row.setdefault(mk, {"w": 0, "l": 0, "be": 0, "r": 0.0})
+        out = _trade_outcome(s)
+        cell["w" if out == "win" else "l" if out == "loss" else "be"] += 1
+        cell["r"] += float(s.rr_value or 0.0)
+    rows = []
+    for (y, m) in sorted(months, reverse=True):
+        cells = months[(y, m)]
+        for c in cells.values():
+            c["r"] = round(c["r"], 2)
+            c["n"] = c["w"] + c["l"] + c["be"]
+            c["wr"] = round(c["w"] / (c["w"] + c["l"]) * 100) if c["w"] + c["l"] else None
+        rows.append({
+            "label": f"{_TR_MONTHS[m - 1][:3]} {y}",
+            "offset": (y - cur.year) * 12 + (m - cur.month),
+            "crypto": cells.get("crypto"),
+            "fx": cells.get("fx"),
+        })
+    return rows
+
+
 def _strategy_cards(all_signals, closed, open_tf_counts, now: datetime) -> list[dict]:
-    """Strateji basina tum zamanlar istatistigi: toplam + Crypto/FX + son 7 gun."""
+    """Strateji basina tum zamanlar istatistigi: toplam + Crypto/FX + son 7 gun + ay ay kirilim."""
     cards = []
     for tf in _DASH_TFS:
         tf_sigs = [s for s in all_signals if (s.timeframe or "4h") == tf]
@@ -628,6 +680,9 @@ def _strategy_cards(all_signals, closed, open_tf_counts, now: datetime) -> list[
             "total": total,
             "crypto": markets["crypto"],
             "fx": markets["fx"],
+            # 29.11: 4H kripto disi kapali -- kartta FX sutunu yok (sinyaller zaten _visible_tf ile disarida)
+            "fx_off": tf in HIDDEN_TF_NON_CRYPTO,
+            "months": _monthly_breakdown(tf, closed, now),
             "closed": n_closed,
             "last7_r": round(sum(week), 2) if week else None,
             "last7_n": len(week),
@@ -1732,7 +1787,7 @@ async def analytics_page(
 
     tf = _parse_tf(tf)
     result = await db.execute(
-        select(Signal).where(_tf_filter(tf)).order_by(Signal.created_at)
+        select(Signal).where(_tf_filter(tf), _visible_tf()).order_by(Signal.created_at)   # 29.11: 4H FX gizli
     )
     all_signals = result.scalars().all()
 

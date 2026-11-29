@@ -389,6 +389,18 @@ STRATEGY_CFG = {
 
 # 22.11: 1W kapali (config.W1_ENABLED) -- ayari STRATEGY_CFG'de durur (eski kayitlar, Skor Tablosu), tespit/tarama yok.
 ENABLED_STRATEGIES = tuple(s for s in STRATEGY_CFG if s != STRATEGY_1W or W1_ENABLED)
+# 29.11 (kullanici): 4H kripto disi (FX + metal + endeks + petrol) KAPATILDI -- gercek islem 23'te -7.3R, dolan FX sinyali 3 TP /
+# 14 SL (IZLEME "4H kripto disi: gercek islem zarar, Journal kar"). Tespit ve butun kapilar calisir (Radar + Setup Journal olcmeye
+# devam eder); kapilari gecen setup sinyal acmaz: radar/Journal `market_off`, log `SKIPPED (MARKET OFF)`. Gecmis sinyaller
+# main._visible_tf ile her yerden gizli. Geri acmak: True.
+D4_NON_CRYPTO_ENABLED = False
+
+
+def _market_enabled(strategy: str, market: str | None) -> bool:
+    """Strateji bu markette sinyal acar mi? (29.11: 4H yalniz kripto.)"""
+    if strategy == STRATEGY_4H and not D4_NON_CRYPTO_ENABLED:
+        return (market or "crypto").lower() == "crypto"
+    return True
 
 
 def _min_score(cfg: dict | None) -> int:
@@ -1134,6 +1146,45 @@ async def _get_potential_notice(
     return res.scalars().first()
 
 
+async def _signal_for_setup(
+    session: AsyncSession, strategy: str, symbol: str, direction: str, purge_time,
+) -> Signal | None:
+    """Ayni CRT'nin (strateji + sembol + yon + purge) gercek sinyali -- durumu ne olursa olsun (28.11)."""
+    pt = _as_naive(purge_time)
+    if pt is None:
+        return None
+    res = await session.execute(select(Signal).where(
+        Signal.timeframe == strategy, Signal.symbol == symbol, Signal.direction == direction,
+    ))
+    for sig in res.scalars().all():
+        if sig.purge_time is not None and _as_naive(sig.purge_time) == pt:
+            return sig
+    return None
+
+
+def _pot_corr_display(symbol: str) -> str | None:
+    """Potansiyel zincirin korele paritesi (gercek sinyalin corr_open kapisiyla ayni eslestirme). 28.11."""
+    try:
+        from app.exchange import from_display_symbol
+        cs = correlated_symbol(from_display_symbol(symbol)[0])
+        return to_display_symbol(cs) if cs else None
+    except Exception:
+        return None
+
+
+async def _pot_corr_trade_open(session: AsyncSession, strategy: str, symbol: str) -> bool:
+    """28.11 (kullanici): korele paritenin potansiyel zinciri ISLEMDE mi (dolmus, bitmemis)? Oyleyse bu sembolun
+    zinciri sayfaya hic yazilmaz."""
+    corr = _pot_corr_display(symbol)
+    if corr is None:
+        return False
+    res = await session.execute(select(PotentialNotice.id).where(
+        PotentialNotice.strategy == strategy, PotentialNotice.symbol == corr,
+        PotentialNotice.cancelled.is_(False), PotentialNotice.state == "fill",
+    ))
+    return res.first() is not None
+
+
 async def _send_potential(
     session: AsyncSession,
     sig: Signal,
@@ -1374,6 +1425,7 @@ def _pot_quality(setup: CRTSetup, preview: dict, gate: str, strategy: str) -> tu
     quality = (
         structural and cisd_ok and gate in POT_WAIT_GATES and rr is not None
         and float(rr) >= _min_rr_for_market(setup.market_type)
+        and float(rr) <= POT_MAX_RR   # 28.11 (kullanici): 5R ustu gercekci degil (OILBRENT 1D 32.13R)
         and int(setup.bias_score or 0) >= POT_WAIT_MIN[strategy]
     )
     return structural, cisd_ok, quality
@@ -1389,6 +1441,20 @@ async def _potential_chain_step(
             return   # eski zincir (open:gated ...) ya da sessizce bitmis
         if notice is not None and notice.state != "crt":
             return   # WAITING gitti / bitti / sinyal: fiyat takibi ya da sinyal mesajlari surduruyor
+        if await _pot_corr_trade_open(session, strategy, setup.symbol):
+            # 28.11 (kullanici): korele parite potansiyel islemde -- bu zincir yazilmaz (CRT asamasindaki satir da duser).
+            if notice is not None:
+                notice.cancelled, notice.cancel_reason, notice.updated_at = True, POT_CORR_REASON, datetime.now(timezone.utc)
+                await session.commit()
+            return
+        # 28.11 (GBPNZD 1D 24.11): sinyal backfill'le ACTIVE dogdu, 1 sn sonra ayni CRT'nin yeniden tespiti KENDI acik
+        # sinyaline "has_open" deyip POTENTIAL WAITING gonderdi (USDJPY 1D 29.10 eski zincirde ayni). Gercek sinyali olan
+        # setup potansiyel degildir: zincir acilmaz, CRT asamasindaysa sinyale gecer.
+        if await _signal_for_setup(session, strategy, setup.symbol, setup.direction, setup.purge_time) is not None:
+            if notice is not None:
+                notice.state, notice.updated_at = "signal", datetime.now(timezone.utc)
+                await session.commit()
+            return
         structural, cisd_ok, quality = _pot_quality(setup, preview, gate, strategy)
         score = int(setup.bias_score or 0)
         now = datetime.now(timezone.utc)
@@ -1490,6 +1556,30 @@ def _pot_hits(n: PotentialNotice, high: float, low: float) -> tuple[bool, bool, 
         return low <= n.entry, low <= n.sl, high >= n.tp, high >= half
     half = n.entry - 0.5 * (n.entry - n.tp)
     return high >= n.entry, high >= n.sl, low <= n.tp, low <= half
+
+
+# 28.11 (kullanici): korele paritenin potansiyel zinciri doldu (islemde) -> bu zincir sayfaya yazilmaz. Satir silinmez
+# (yeniden kurulmasin diye cancelled + bu neden), /potential-signals gizler. Mesaj yok.
+POT_CORR_REASON = "corr_potential"
+POT_MAX_RR = 5.0   # 28.11 (kullanici, once 10): potansiyel WAITING RR tavani; ustu "kalite yok" (lowq), sayfa da gizler
+
+
+async def _pot_drop_correlated(session: AsyncSession, strategy: str, n: PotentialNotice) -> None:
+    """Zincir doldugu an korele paritenin dolmamis (crt / wait) zincirini sessizce dusur. 28.11."""
+    try:
+        corr = _pot_corr_display(n.symbol)
+        if corr is None:
+            return
+        res = await session.execute(select(PotentialNotice).where(
+            PotentialNotice.strategy == strategy, PotentialNotice.symbol == corr,
+            PotentialNotice.cancelled.is_(False), PotentialNotice.state.in_(("crt", "wait")),
+        ))
+        for o in res.scalars().all():
+            o.cancelled, o.cancel_reason, o.updated_at = True, POT_CORR_REASON, datetime.now(timezone.utc)
+            log.info("POTENTIAL CORR DROP %s: %s %s (korele %s %s doldu)", strategy.upper(), o.symbol, o.direction,
+                     n.symbol, n.direction)
+    except Exception:
+        log.exception("potential corr drop failed for %s", getattr(n, "symbol", "?"))
 
 
 POT_PARTIAL_OFF_SINCE = datetime(2026, 11, 22)   # 22.11: 1D kismi kar kapandi (STRATEGY_CFG); oncesinde dolan zincir eski kural
@@ -1599,6 +1689,12 @@ async def _track_potential_bar(session: AsyncSession, strategy: str, symbol: str
         ltf, now = POT_LTF[strategy], datetime.now(timezone.utc)
         changed = False
         for n in rows:
+            # 28.11 (OILWTI 1D 27.11): zincir WAITING'deyken sinyal backfill'le ACTIVE dogdu (`_notify_waiting` calismaz,
+            # bag kurulmaz) -> zincir kendi sonucunu da gonderiyordu. Sinyal varsa zincir susar, mesajlari sinyal surdurur.
+            if await _signal_for_setup(session, strategy, n.symbol, n.direction, n.purge_time) is not None:
+                n.state, n.updated_at = "signal", now
+                changed = True
+                continue
             if n.state == "crt":
                 # CISD hic gelmeyen CRT ufukta sessizce biter
                 if now - _as_utc(n.created_at) > POT_HORIZON[strategy]:
@@ -1611,6 +1707,7 @@ async def _track_potential_bar(session: AsyncSession, strategy: str, symbol: str
                     close_at = (bts + ltf).replace(tzinfo=None)
                     for e in pot_step_bar(n, bts, hi_, lo_, ltf):
                         if e == "fill":
+                            await _pot_drop_correlated(session, strategy, n)
                             mid = await _pot_send(format_potential_filled(
                                 n.symbol, strategy, n.direction, n.entry, n.sl, n.tp, n.rr, n.score, n.model), n.tg_message_id)
                             n.tg_message_id = mid or n.tg_message_id
@@ -3783,6 +3880,21 @@ async def _detect_and_create_waiting_locked(
             )
             await _gated("stale")
             return None
+
+    # 29.11: strateji bu markette kapali (4H kripto disi) -- butun kapilari gecti, sinyal acilmaz; Journal olcer.
+    if not _market_enabled(strategy, market):
+        if existing_pending is not None:
+            await _delete_pending(session, existing_pending, "market_off")
+        _radar("market_off", direction=setup.direction,
+               score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias, rr=planned_rr,
+               entry=cisd.entry_price, sl=cisd.stop_loss, tp=cisd.take_profit,
+               smt=setup.smt_pair, pd=setup.pd_array)
+        sk = ("market_off",) + _sticky_key(setup.timeframe, setup.symbol, setup.direction, setup.purge_time)
+        if sk not in _STICKY_LOGGED:
+            _STICKY_LOGGED.add(sk)
+            log.info("SKIPPED (MARKET OFF): %s %s %s %s kapali (purge=%s).",
+                     setup.symbol, setup.direction, strategy, market, setup.purge_time)
+        return None
 
     can_wait = bool(cisd.confirmed) and (
         not cfg.get("require_c2_closed") or bool(setup.c2_closed)

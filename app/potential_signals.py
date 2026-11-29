@@ -17,12 +17,18 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import PotentialNotice, SetupJournal, Signal
+from app.models import BiasJournal, PotentialNotice, SetupJournal, Signal
 
 log = logging.getLogger(__name__)
 
 TSI = timezone(timedelta(hours=3))
 PAGE_SIZE = 50
+# 28.11 (kullanici): R:R < 2 bildirim sayfada gosterilmez (mevcut < 2 satirlar DB'den silindi). RR'si bilinmeyen
+# (CRT asamasi, seviyesiz eski satir) gorunur.
+MIN_RR = 2.0
+MAX_RR = 5.0   # 28.11 (kullanici): 5R ustu gercekci degil (once 10; OILBRENT 1D #17 32.13R) -- sayfada yok, mevcutlar silindi
+# 28.11: eski zincir satirinda mumdan cikan bu sonuclar kesin -- DB'ye yazilir (`potential_notices.result`).
+FROZEN_RESULTS = frozenset({"tp", "tp_nofill", "sl", "be50", "be", "expired"})
 
 # Motorun setup'i neden almadigi (kapi). scanner._GATED_NOTIFY_GATES ile ayni anahtarlar.
 GATE_LABELS = {
@@ -38,6 +44,22 @@ GATE_LABELS = {
     "no_cisd": "Waiting for CISD",
     "low_rr": "R:R below 2",
     "target_taken": "Target already taken",
+}
+# 28.11 (kullanici): WHY NOT TAKEN sutunu Turkce (yalniz bu sutun; STATUS nedenleri GATE_LABELS / CANCEL_LABELS'ten).
+GATE_LABELS_TR = {
+    "bias_mismatch": "1D bias ters yönde",
+    "low_quality": "Skor eşiğin altında",
+    "score7_gate": "Sınır skor kapısı (yapısal giriş / key level yok)",
+    "cluster_limit": "Aynı yönde küme limiti dolu",
+    "has_open": "Bu sembolde açık sinyal var",
+    "corr_open": "Korele paritede açık sinyal var",
+    "duplicate": "Setup zaten kayıtlı",
+    "same_setup": "Aynı setup başka coinde işlemde",
+    "deleted_before": "Daha önce silindi (aynı CRT bir daha açılmaz)",
+    "no_cisd": "CISD bekleniyor",
+    "low_rr": "R:R 2'nin altında",
+    "target_taken": "Hedef zaten alınmış",
+    "past_sl": "Fiyat SL'yi geçmiş",
 }
 CANCEL_LABELS = {
     "crt_gone": "CRT structure broke",
@@ -74,6 +96,8 @@ RESULT_META = {
     "expired": ("Expired", "gray"),
     "filled": ("Filled · open", "blue"),
     "open": ("Open", "gray"),
+    # 28.11 (kullanici, GBPCHF 1D #193): CRT asamasinda (WAITING gitmeden) iptal olan zincir -- islem hic olmadi.
+    "no_trade": ("No trade", "gray"),
 }
 # Filtre secenekleri (01.11, kullanici istegi). Kripto disi hepsi FX (Radar ile ayni).
 # 11.11 (kullanici): market filtresi coklu secim -- bos secim = hepsi. Eski tek deger (all / crypto / fx) da okunur.
@@ -98,7 +122,8 @@ def norm_markets(market) -> list[str]:
     return [k for k, _ in MARKET_FILTERS if k in keep]
 DIRECTION_FILTERS = (("all", "All"), ("long", "LONG"), ("short", "SHORT"))
 # 11.11 (kullanici): filtrede TP ve Open ayrilmaz -- "TP" = TP + TP (no fill), "Open" = dolmus acik + dolmamis acik.
-RESULT_FILTERS = (("all", "All"), ("tp", "TP"), ("be50", "50% + BE"), ("be", "BE 0R"), ("sl", "SL"), ("open", "Open"), ("expired", "Expired"))
+RESULT_FILTERS = (("all", "All"), ("tp", "TP"), ("be50", "50% + BE"), ("be", "BE 0R"), ("sl", "SL"), ("open", "Open"), ("expired", "Expired"),
+                  ("no_trade", "No trade"))
 _RESULT_GROUP = {"tp": {"tp", "tp_nofill"}, "open": {"open", "filled"}}
 
 
@@ -180,6 +205,10 @@ def _result(row, notice=None) -> str:
         return "sl"
     if o == "filled":
         return "filled"
+    if o in ("open", "no_touch"):
+        # 28.11 (kullanici: eski iptal satiri hala "Open"): Journal'da bunlar NIHAI -- ufukta TP/SL yok (open) ya da giris
+        # yok (no_touch). Sayfada "Open" yaziyordu; dogrusu suresi doldu.
+        return "expired"
     return "open"
 
 
@@ -263,10 +292,48 @@ def _replay_notice(n, store, j=None) -> tuple[str, float | None] | None:
         return None
 
 
+def _result_r(res: str, rr) -> float | None:
+    """28.11 (kullanici: sonucta kac R kazanildigi gorunsun): zincir / oynatma R yazmadiysa sonuctan -- TP (dolmadan TP
+    dahil, kullanici kurali TP once mi) tam RR, 50% + BE 0.25 x RR, BE 0, SL -1. Acik / suresi dolan: yok."""
+    if res == "sl":
+        return -1.0
+    if res == "be":
+        return 0.0
+    if rr is None:
+        return None
+    if res in ("tp", "tp_nofill"):
+        return round(float(rr), 2)
+    if res == "be50":
+        return round(0.25 * float(rr), 2)
+    return None
+
+
+def _signal_result(sig) -> tuple[str, float | None] | None:
+    """28.11: zincir gercek sinyale donduyse sonuc SINYALIN gerceklesen sonucu (OILWTI 1D 27.11: sinyal dolup TP oldu,
+    zincir dolumu WAITING'den once kaldigi icin "TP (no fill)" yaziyordu). Acik / bekleyen sinyalde None."""
+    st = (getattr(sig, "status", None) or "").lower()
+    if st in ("waiting_entry", "pending_cisd"):
+        return None
+    r = sig.rr_value
+    if st == "active":
+        return "filled", None
+    ex = (sig.exit_reason or "").lower()
+    if ex == "be" or st == "breakeven":
+        return ("be50" if sig.partial_size else "be"), r
+    if r is None:
+        return None
+    if ex == "tp" or r > 0:
+        return "tp", r
+    return ("sl" if r < 0 else "be"), r
+
+
 def _chain_result(n) -> str | None:
-    """Yeni zincirin kendi sonucu (mesajdaki seviyeler, scanner._track_potential_bar)."""
+    """Yeni zincirin kendi sonucu (mesajdaki seviyeler, scanner._track_potential_bar).
+    28.11: CRT asamasinda iptal = "No trade" (eskiden "Open" yaziyordu -- iptal edilmis zincir acik kalmis gibi)."""
     if n.result:
         return n.result
+    if n.state == "crt" and n.cancelled:
+        return "no_trade"
     if n.state == "fill":
         return "filled"
     if n.state in ("wait", "crt"):
@@ -293,6 +360,8 @@ async def build_potential_signals(
     direction = direction if direction in dict(DIRECTION_FILTERS) else "all"
     result = result if result in dict(RESULT_FILTERS) else "all"
     q = select(PotentialNotice).where(PotentialNotice.strategy != "1w")
+    # 28.11 (kullanici): korele paritesi potansiyel islemdeyken dusen zincir sayfaya yazilmaz (scanner.POT_CORR_REASON)
+    q = q.where((PotentialNotice.cancel_reason.is_(None)) | (PotentialNotice.cancel_reason != "corr_potential"))
     if tf != "all":
         q = q.where(PotentialNotice.strategy == tf)
     dfrom, dto = _tsi_day(date_from), _tsi_day(date_to, end=True)
@@ -322,25 +391,58 @@ async def build_potential_signals(
         except Exception as exc:
             log.warning("potential_signals: journal/signal okunamadi: %s", exc)
 
+    # 1D bias: BILDIRIM ANINDAKI deger -- bildirimden once kapanmis son gunun `bias_journal.combined`'i (29.11, kullanici).
+    # Journal `htf_bias` son degerlendirmeye ait (bayat), bu yuzden yalniz karne satiri yoksa yedek.
+    bmap: dict = {}
+    if syms:
+        try:
+            for sym, day, comb in (await db.execute(
+                    select(BiasJournal.symbol, BiasJournal.day, BiasJournal.combined)
+                    .where(BiasJournal.symbol.in_(syms), BiasJournal.combined.isnot(None))
+                    .order_by(BiasJournal.day))).all():
+                bmap.setdefault(sym, []).append((day.replace(tzinfo=None), comb))
+        except Exception as exc:
+            log.warning("potential_signals: bias karnesi okunamadi: %s", exc)
+
+    def _bias_at(sym, at):
+        if at is None:
+            return None
+        at = at.replace(tzinfo=None)
+        best = None
+        for day, comb in bmap.get(sym, ()):
+            if day + timedelta(hours=24) <= at:
+                best = comb
+            else:
+                break
+        return best
+
     rows = []
+    frozen = 0
     for n in notices:
         k = _key(n.strategy, n.symbol, n.direction, n.purge_time)
         j, sig = jmap.get(k), smap.get(k)
         new_chain = n.state in ("crt", "wait", "fill", "done", "lowq")
-        if n.cancelled:
+        if sig is not None:
+            # 28.11 (USDJPY 1D #64): ayni CRT'nin gercek sinyali varsa satir o sinyaldir -- zincirin sonradan "iptal"
+            # olmasi (eski zincir sinyal kapandiktan sonra crt_replaced yazdi) "Cancelled + TP" gibi celiski gosteriyordu.
+            st, why = _signal_status(sig), ""
+        elif n.state == "signal":
+            # 28.11: sinyali silinen zincir (eski zincirin outbox'u `cancelled` da yazar) "Cancelled" + bos neden
+            # gorunuyordu (AUDJPY #85, NZDJPY #93, NZDCAD #99, ETH #136) -- bu dal `cancelled`'dan once.
+            st = "signal_cancelled"
+            why = (j["deleted_reason"] if j is not None and j["deleted_reason"] else "")
+            why = CANCEL_LABELS.get(why, GATE_LABELS.get(why, why))
+        elif n.cancelled:
             st = "cancelled"
             why = CANCEL_LABELS.get(n.cancel_reason or "", n.cancel_reason or "")
+            if not why and j is not None and j["deleted_reason"]:
+                # 28.11: eski zincirde neden yazilmadan kapanan satir (outbox) -- Journal'in silme nedeni
+                why = CANCEL_LABELS.get(j["deleted_reason"], GATE_LABELS.get(j["deleted_reason"], j["deleted_reason"]))
             # 11.11: ayni C2'nin TERS yonlu satiri varsa "yeni CRT" degil -- C2 C1'in obur ucunu (bu setup'in TP'si) aldi,
             # motor ayni mumu ters yonde okudu (XAGUSD 1D 10.11). Eski zincir bunu crt_replaced diye iptal ediyordu.
             opp = "LONG" if n.direction == "SHORT" else "SHORT"
             if n.cancel_reason == "crt_replaced" and _key(n.strategy, n.symbol, opp, n.purge_time) in jmap:
                 why = "Target reached (C2 swept the other C1 end)"
-        elif n.state == "signal" or sig is not None:
-            if sig is not None:
-                st, why = _signal_status(sig), ""
-            else:
-                st = "signal_cancelled"
-                why = (j["deleted_reason"] if j is not None and j["deleted_reason"] else "")
         elif new_chain:
             st, why = "pot_" + n.state, ""
         else:
@@ -348,8 +450,19 @@ async def build_potential_signals(
             why = ""
         label, color = STATUS_META[st]
         res, res_r = (_chain_result(n) if new_chain and n.state != "lowq" else None), n.result_r
+        sres = _signal_result(sig) if sig is not None else None
+        if sres is not None:
+            res, res_r = sres
+        old_row = not new_chain and sig is None
+        if res is None and old_row and n.result:
+            res, res_r = n.result, n.result_r   # 28.11: sabitlenmis sonuc (asagi)
         if res is None:
             rp = _replay_notice(n, store, j)
+            if rp is not None and old_row and rp[0] in FROZEN_RESULTS:
+                # 28.11 (kullanici): eski satirin sonucu mumdan KESINLESINCE yazilir, bir daha hesaplanmaz -- hafta sonu
+                # FX mumu store'da yok, oynatma None donup Journal'a dusuyordu (ayni satir Pazartesi farkli sonuc).
+                n.result, n.result_r = rp
+                frozen += 1
             res, res_r = rp if rp is not None else (_result(j, n), None)
         # CISD: zincirin kaydi (11.11+), sinyalinki, yoksa Journal'in ilk CISD kirilimi (retrace.brk); CRT asamasinda bos
         cisd = n.cisd_time or (getattr(sig, "cisd_time", None) if sig is not None else None)
@@ -365,12 +478,34 @@ async def build_potential_signals(
         sl = n.sl if n.sl is not None else (j["sl"] if j is not None else None)
         tp = n.tp if n.tp is not None else (j["tp"] if j is not None else None)
         rr = n.rr if n.rr is not None else (j["rr"] if j is not None else None)
+        if sig is not None:
+            # 28.11 (EURCAD 1D #144): gercek sinyal satiri sinyalin seviyeleriyle (zincir CRT asamasinda bittiyse seviyesi
+            # yoktu, sonuc SL ama Entry/SL/TP bos gorunuyordu). SL = ilk stop (BE'de stop_loss girise cekilir).
+            entry, tp = sig.entry_price, sig.take_profit
+            sl = sig.initial_stop_loss if sig.initial_stop_loss is not None else sig.stop_loss
+            rr = sig.planned_rr if sig.planned_rr is not None else rr
+        elif n.state == "crt":
+            # 28.11 (GBPCHF 1D #193): CRT asamasinda zincirin seviyesi yok (CISD gelmedi). Journal'in seviyesi zincir
+            # bittikten SONRA (C2 kapanisinda) donmus olabiliyor -- sayfada RR 4.87 + kapi "R:R below 2" yan yana duruyordu.
+            entry = sl = rr = None
+            tp = n.tp
+            if n.gate == "low_rr":
+                continue   # 28.11: R:R < 2 sayfada yok (CRT anindaki on izleme RR'si < 2)
+        if rr is not None and (float(rr) < MIN_RR or float(rr) > MAX_RR):
+            continue   # 28.11: R:R < 2 ya da > 5 sayfada yok
+        if res_r is None:
+            res_r = _result_r(res, rr)
         score = n.score if n.score is not None else (j["score"] if j is not None else None)
         rows.append(dict(
             id=n.id, strategy=n.strategy, tf_label={"1d": "1D-1H", "1w": "1W-4H"}.get(n.strategy, n.strategy.upper()),
             symbol=n.symbol, direction=n.direction, score=int(score) if score is not None else None,
+            bias=(_bias_at(n.symbol, n.created_at) or (j["htf_bias"] if j is not None else None)),
             entry=entry, sl=sl, tp=tp, rr=rr, model=(n.model or (j["model"] if j is not None else None) or "").upper(),
-            gate=GATE_LABELS.get(n.gate or "", n.gate or "—"),
+            # 28.11 (USDJPY #64, GBPNZD #196): "Open signal on this symbol" o acik sinyalin KENDISIYDI (sinyal bildirimden
+            # once acilmisti) -- kapi yok sayilir.
+            gate=("—" if (n.gate == "has_open" and sig is not None and sig.created_at is not None and n.created_at is not None
+                          and sig.created_at.replace(tzinfo=None) <= n.created_at.replace(tzinfo=None))
+                  else GATE_LABELS_TR.get(n.gate or "", GATE_LABELS.get(n.gate or "", n.gate or "—"))),
             status=st, status_label=label, status_color=color, status_why=why,
             result=res, result_label=rlabel, result_color=rcolor,
             notified=_fmt_tsi(n.created_at), updated=_fmt_tsi(n.updated_at),
@@ -379,6 +514,14 @@ async def build_potential_signals(
             c1=_fmt_tsi(n.crt_bar_time), c2=_fmt_tsi(n.purge_time),
             telegram=bool(n.tg_message_id),
         ))
+
+    if frozen:
+        try:
+            await db.commit()
+            log.info("potential_signals: %d eski satirin sonucu sabitlendi", frozen)
+        except Exception as exc:
+            await db.rollback()
+            log.warning("potential_signals: sonuc sabitlenemedi: %s", exc)
 
     def _group(st: str) -> str:
         return "cancelled" if st in ("cancelled", "signal_cancelled") else ("signal" if st.startswith("signal") else "watch")
@@ -394,6 +537,8 @@ async def build_potential_signals(
     for key, _ in STATUS_FILTERS[1:]:
         counts[key] = sum(1 for r in by_result if _group(r["status"]) == key)
     results = {k: sum(1 for r in by_status if r["result"] == k) for k in RESULT_META}
+    shown_r = [r["result_r"] for r in by_status if _result_match(r["result"], result) and r["result_r"] is not None]
+    total_r = round(sum(shown_r), 2)
     shown = [r for r in by_status if _result_match(r["result"], result)]
     # En yuksek skor ustte (01.11, kullanici); skorsuz en altta, esitlikte en yeni bildirim (sorgu sirasi korunur).
     shown.sort(key=lambda r: -(r["score"] if r["score"] is not None else -1))
@@ -401,7 +546,7 @@ async def build_potential_signals(
     page = min(max(1, page), pages)
     return dict(
         rows=shown[(page - 1) * PAGE_SIZE: page * PAGE_SIZE], total=len(shown), page=page, pages=pages,
-        counts=counts, results=results, tf=tf, status=status, date_from=date_from, date_to=date_to,
+        counts=counts, results=results, total_r=total_r, total_r_n=len(shown_r), tf=tf, status=status, date_from=date_from, date_to=date_to,
         markets=markets, direction=direction, result=result, status_filters=STATUS_FILTERS,
         market_filters=MARKET_FILTERS, direction_filters=DIRECTION_FILTERS, result_filters=RESULT_FILTERS, error=error,
     )

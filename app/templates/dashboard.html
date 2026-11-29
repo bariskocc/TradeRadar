@@ -183,57 +183,88 @@
                             <tr class="text-[10px] text-gray-500 uppercase tracking-wider">
                                 <th class="text-left font-semibold pb-1.5"></th>
                                 <th class="text-right font-semibold pb-1.5 w-[38%]">Crypto</th>
-                                <th class="text-right font-semibold pb-1.5 w-[38%]">FX</th>
+                                {% if not st.fx_off %}<th class="text-right font-semibold pb-1.5 w-[38%]">FX</th>{% endif %}
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-dark-700">
                             <tr>
                                 <td class="py-1.5 text-gray-500">Signals <span class="text-gray-600">(active)</span></td>
                                 <td class="py-1.5 text-right text-white">{{ c.total_signals }} <span class="text-green-400">({{ c.active_signals }})</span></td>
-                                <td class="py-1.5 text-right text-white">{{ f.total_signals }} <span class="text-green-400">({{ f.active_signals }})</span></td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-white">{{ f.total_signals }} <span class="text-green-400">({{ f.active_signals }})</span></td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">Win rate <span class="text-gray-600">(excl. BE)</span></td>
                                 <td class="py-1.5 text-right text-white">{% if c.win_rate is not none %}{{ c.win_rate }}%{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right text-white">{% if f.win_rate is not none %}{{ f.win_rate }}%{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-white">{% if f.win_rate is not none %}{{ f.win_rate }}%{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">W / L / BE</td>
                                 <td class="py-1.5 text-right text-gray-300">{% if cn %}{{ c.win_count }} / {{ c.loss_count }} / {{ c.be_count }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right text-gray-300">{% if fn %}{{ f.win_count }} / {{ f.loss_count }} / {{ f.be_count }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-gray-300">{% if fn %}{{ f.win_count }} / {{ f.loss_count }} / {{ f.be_count }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">Avg R</td>
                                 <td class="py-1.5 text-right">{% if cn %}{{ m.rv(c.avg_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right">{% if fn %}{{ m.rv(f.avg_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right">{% if fn %}{{ m.rv(f.avg_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">Total R</td>
                                 <td class="py-1.5 text-right font-semibold">{% if cn %}{{ m.rv(c.total_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right font-semibold">{% if fn %}{{ m.rv(f.total_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right font-semibold">{% if fn %}{{ m.rv(f.total_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">Most profitable</td>
                                 <td class="py-1.5 text-right text-white truncate">{% if c.most_profitable != '-' %}{{ fmt_ui_symbol(c.most_profitable, 'crypto') }} {{ m.rv(c.most_profitable_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right text-white truncate">{% if f.most_profitable != '-' %}{{ fmt_ui_symbol(f.most_profitable, 'fx') }} {{ m.rv(f.most_profitable_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-white truncate">{% if f.most_profitable != '-' %}{{ fmt_ui_symbol(f.most_profitable, 'fx') }} {{ m.rv(f.most_profitable_rr) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">Most traded</td>
                                 <td class="py-1.5 text-right text-white truncate">{% if c.most_traded != '-' %}{{ fmt_ui_symbol(c.most_traded, 'crypto') }} <span class="text-gray-500">×{{ c.most_traded_count }}</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right text-white truncate">{% if f.most_traded != '-' %}{{ fmt_ui_symbol(f.most_traded, 'fx') }} <span class="text-gray-500">×{{ f.most_traded_count }}</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-white truncate">{% if f.most_traded != '-' %}{{ fmt_ui_symbol(f.most_traded, 'fx') }} <span class="text-gray-500">×{{ f.most_traded_count }}</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500" title="Among symbols with at least 3 closed trades">Best WR</td>
                                 <td class="py-1.5 text-right text-white truncate">{% if c.best_wr_pair != '-' %}{{ fmt_ui_symbol(c.best_wr_pair, 'crypto') }} <span class="text-green-400">{{ c.best_wr_pct }}%</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right text-white truncate">{% if f.best_wr_pair != '-' %}{{ fmt_ui_symbol(f.best_wr_pair, 'fx') }} <span class="text-green-400">{{ f.best_wr_pct }}%</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-white truncate">{% if f.best_wr_pair != '-' %}{{ fmt_ui_symbol(f.best_wr_pair, 'fx') }} <span class="text-green-400">{{ f.best_wr_pct }}%</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                             <tr>
                                 <td class="py-1.5 text-gray-500">Avg duration</td>
                                 <td class="py-1.5 text-right text-gray-300">{% if cn %}{{ c.avg_duration }}h{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
-                                <td class="py-1.5 text-right text-gray-300">{% if fn %}{{ f.avg_duration }}h{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                                {% if not st.fx_off %}<td class="py-1.5 text-right text-gray-300">{% if fn %}{{ f.avg_duration }}h{% else %}<span class="text-gray-600">—</span>{% endif %}</td>{% endif %}
                             </tr>
                         </tbody>
                     </table>
+                    {# 29.11 (kullanici): ay ay W / L / BE + R -- islem kapandigi aya (TSI) sayilir; hucre o ayin Calendar'ina gider #}
+                    {% if st.months %}
+                    <details class="mt-3 border-t border-dark-700 pt-2">
+                        <summary class="cursor-pointer select-none text-[11px] font-semibold text-gray-500 hover:text-white">
+                            Monthly breakdown <span class="text-gray-600 font-normal">({{ st.months|length }} months · W / L / BE · R)</span>
+                        </summary>
+                        <table class="w-full mt-2 text-xs">
+                            <thead>
+                                <tr class="text-[10px] text-gray-500 uppercase tracking-wider">
+                                    <th class="text-left font-semibold pb-1.5">Month</th>
+                                    <th class="text-right font-semibold pb-1.5">Crypto</th>
+                                    {% if not st.fx_off %}<th class="text-right font-semibold pb-1.5">FX</th>{% endif %}
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-dark-700">
+                                {% for mo in st.months %}
+                                <tr>
+                                    <td class="py-1.5 text-gray-400 whitespace-nowrap">{{ mo.label }}</td>
+                                    {% for key in (['crypto'] if st.fx_off else ['crypto', 'fx']) %}{% set x = mo[key] %}
+                                    <td class="py-1.5 text-right whitespace-nowrap">
+                                        {% if x %}<a href="/calendar?tf={{ st.tf }}&market={{ key }}&offset={{ mo.offset }}" class="hover:underline" title="{{ x.n }} trades{% if x.wr is not none %} · WR {{ x.wr }}%{% endif %} — open calendar">
+                                            <span class="text-gray-300">{{ x.w }} / {{ x.l }} / {{ x.be }}</span> {{ m.rv(x.r) }}</a>
+                                        {% else %}<span class="text-gray-600">—</span>{% endif %}
+                                    </td>
+                                    {% endfor %}
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </details>
+                    {% endif %}
                 </section>
                 {% endfor %}
             </div>
