@@ -67,7 +67,8 @@ CANCEL_LABELS = {
     "expired": "No CISD in time",
     "target_taken": "Target already taken", "past_tp": "Target already taken", "near_tp": "Target almost taken",
     "past_sl": "Price passed SL", "stale": "Stale retest", "week_gap": "Weekend gap", "invalidated": "CRT 60% crossed",
-    "missed_quality": "Score low at retest", "liq_unswept": "Liquidity not swept", "tight_stop": "Stop too tight",
+    "missed_quality": "Score low at retest", "liq_unswept": "Liquidity not swept", "liq_broken": "CRT broken (close beyond C2)",
+    "tight_stop": "Stop too tight",
 }
 # Durum anahtari -> (etiket, renk). Renk siniflari sablonun basinda acik yazili (Tailwind tarar).
 STATUS_META = {
@@ -506,6 +507,7 @@ async def build_potential_signals(
             gate=("—" if (n.gate == "has_open" and sig is not None and sig.created_at is not None and n.created_at is not None
                           and sig.created_at.replace(tzinfo=None) <= n.created_at.replace(tzinfo=None))
                   else GATE_LABELS_TR.get(n.gate or "", GATE_LABELS.get(n.gate or "", n.gate or "—"))),
+            gate_code=n.gate,   # 29.11: etiket degisirse sayaclar (watchlist._pot1d_near) kodla eslesir
             status=st, status_label=label, status_color=color, status_why=why,
             result=res, result_label=rlabel, result_color=rcolor,
             notified=_fmt_tsi(n.created_at), updated=_fmt_tsi(n.updated_at),

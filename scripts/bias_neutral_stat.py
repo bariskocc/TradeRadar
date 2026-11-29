@@ -72,7 +72,7 @@ def main() -> None:
         "select * from setup_journal where strategy in ('4h','1d') and levels_at >= ?", (args.since,))]
     res = {}
     for _k, lab, fn in bv.VARIANTS:
-        print(f"\n== Journal karşı-olgusu — {lab} (levels_at ≥ {args.since}, RR ≥ {bv.MIN_RR}, eşik {bv.THR})")
+        print(f"\n== Journal karşı-olgusu — {lab} (levels_at ≥ {args.since}, RR ≥ {bv.MIN_RR}, satırın bugünkü skor tablosu / eşiği — 29.11)")
         for st in bv.STRATEGIES:
             a, d = bv.flips([r for r in jr if r["strategy"] == st], bmap, fn, since)
             sa, sd = bv.stats(a), bv.stats(d)

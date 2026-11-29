@@ -78,7 +78,9 @@ H1_5M_ENABLED = False
 W1_ENABLED = False
 # S/D 1H olcumu icin 5m veri (03.11, kullanici): 1D evreni (BTC/ETH + FX/metal/endeks/petrol, 30 sembol) 5m abonelik +
 # bootstrap. 1H CRT stratejisini ACMAZ (get_h1_symbols_flat bos kalir); 5m kapanisi yalniz Journal `sd1h` izlemesine gider.
-SD_5M_ENABLED = os.getenv("SD_5M_ENABLED", "1") == "1"
+# 29.11 (kullanici): S/D stratejisi komple kapatildi -- 5m abonelik / bootstrap da kapali (yalniz S/D icindi).
+# SD_5M_ENABLED = os.getenv("SD_5M_ENABLED", "1") == "1"
+SD_5M_ENABLED = False
 
 # Bakim dongusu araligi (saniye): aktif sembol seti degisim kontrolu + gunluk
 # 1D yenileme burada yapilir. Periyodik REST TARAMA YOKTUR; tespit tamamen WS

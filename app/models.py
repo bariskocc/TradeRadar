@@ -6,6 +6,9 @@ from app.database import Base
 
 class Signal(Base):
     __tablename__ = "signals"
+    # 29.11: AUTOINCREMENT -- silinen en yuksek id bir sonraki sinyale verilmesin (ARB #258: ayni gece once DYDX,
+    # sonra XLM, sonra ARB ayni numarayi aldi). Mevcut DB'de tablo `database._signals_autoincrement` ile donusur.
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id = Column(Integer, primary_key=True, index=True)
     symbol = Column(String, index=True, nullable=False)

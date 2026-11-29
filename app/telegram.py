@@ -211,6 +211,7 @@ _POTENTIAL_CANCEL_REASONS = {
     "week_close": "week close",
     "week_gap": "weekend gap",
     "liq_unswept": "liquidity not swept",
+    "liq_broken": "CRT broken",
     "same_setup": "same setup on another coin",
 }
 

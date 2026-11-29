@@ -12,8 +12,8 @@ veri karar verisi DEGIL -- karar `DECISION_SINCE` sonrasi donan seviyelerden (IZ
 
 Karsi-olgu (yaklasik; kural degisikligi oncesi tek replay sart): setup'in seviye anindaki bias'i (levels_at'e kadar
 KAPANMIS son gunun karne satiri) bugunku kural ve varyantla okunur. Ters -> hard filtre eler; hizali -> `htf` = +2;
-NEUTRAL -> `htf` aynen (reversal-at-PD +2 olabilir). Skor `min(11, min(9, raw - smt) + smt)` ile yeniden kurulur,
-esik 7. `target_taken` ve CRT-oncesi asamalar acilmaz; RR >= 2 RR kapisini taklit eder. Taklit EDILMEYEN: dar stop,
+NEUTRAL -> `htf` aynen (reversal-at-PD +2 olabilir). Skor satirin BUGUNKU tablosuyla yeniden kurulur (29.11'e kadar
+sabit `min(11, min(9, raw - smt) + smt)` / esik 7 -- yanlisti, bkz. `_rule_for`). `target_taken` ve CRT-oncesi asamalar acilmaz; RR >= 2 RR kapisini taklit eder. Taklit EDILMEYEN: dar stop,
 skor-7 kapisi, kume/korelasyon, retest skoru.
 """
 from __future__ import annotations
@@ -84,19 +84,47 @@ def bias_row_at(bmap: dict, symbol, levels_at):
     return rows[i - 1] if i else None
 
 
-def _score_with(pal: dict, htf: int) -> int:
+def _rule_for(r, pal: dict, fe: dict):
+    """Satirin skor tablosu BUGUNKU kurala gore (29.11 duzeltmesi -- 28.10'dan beri sabit esik 7 + eski 9/11 tavan
+    kullaniliyordu; 4H 29.10'dan, 1D 11.11'den beri yeni tabloda). Doner: (pal, tavan fonksiyonu, esik) ya da None.
+    - 4H yeni tablo (kirilimda `key_level`): eski satir `score_outcome.normalize_smt` ile bugune (SMT 0, guclu C2 donusu
+      +1), skor min(10, raw), esik 6 (`score_outcome.THR`). Eski tablo 4H satiri (29.10 restart'i oncesi) -> None.
+    - 1D yeni tablo (`v1_raw` + first_seen >= SCORE_V2_SINCE_TF): skor min(10, raw) -- SMT dahil (29.11), esik 6,
+      altcoinde 7 (`scanner.MIN_QUALITY_SCORE_1D_ALT`). Eski tablo 1D satiri: o tablonun kurali (9 + SMT <= 11, esik 7)."""
+    from app.crt_engine import SCORE_V2_SINCE_TF, base_score_cap
+    from app.score_outcome import THR as THR_NOW, THR_V1_1D, normalize_smt
+    st = r["strategy"]
+    if st == "4h":
+        if "key_level" not in pal:
+            return None
+        pal = normalize_smt([dict(pal=pal, reclaim_pct=fe.get("reclaim_pct"), smt_div=fe.get("smt_div"))], "4h")[0]["pal"]
+        cap = base_score_cap("4h")
+        return pal, (lambda raw, smt: min(cap, max(0, raw))), THR_NOW["4h"]
+    fs = r.get("first_seen")
+    fs = fs if isinstance(fs, datetime) else (datetime.fromisoformat(str(fs)[:19]) if fs else None)
+    if fe.get("v1_raw") is not None and fs is not None and fs.replace(tzinfo=None) >= SCORE_V2_SINCE_TF["1d"].replace(tzinfo=None):
+        from app.scanner import MIN_QUALITY_SCORE_1D_ALT
+        cap = base_score_cap("1d")
+        alt = (r.get("market_type") or "") == "crypto" and r.get("symbol") not in ("BTCUSDT.P", "ETHUSDT.P")
+        return pal, (lambda raw, smt: min(cap, max(0, raw))), (max(THR_NOW["1d"], MIN_QUALITY_SCORE_1D_ALT) if alt else THR_NOW["1d"])
+    return pal, (lambda raw, smt: min(11, max(0, min(9, raw - smt)) + smt)), THR_V1_1D
+
+
+def _score_with(pal: dict, htf: int, capf=None) -> int:
     smt = pal.get("smt") or 0
     raw = pal["raw"] - (pal.get("htf") or 0) + htf
-    return min(11, max(0, min(9, raw - smt)) + smt)
+    if capf is None:   # eski formul (29.11 oncesi cagiranlar)
+        return min(11, max(0, min(9, raw - smt)) + smt)
+    return capf(raw, smt)
 
 
-def _opens(pal: dict, d: int, b: str, stage) -> bool:
+def _opens(pal: dict, d: int, b: str, stage, capf=None, thr: int = THR) -> bool:
     if stage == "target_taken":
         return False
     s = _sg(b)
     if s == -d:
         return False
-    return _score_with(pal, 2 if s == d else (pal.get("htf") or 0)) >= THR
+    return _score_with(pal, 2 if s == d else (pal.get("htf") or 0), capf) >= thr
 
 
 def flips(journal_rows, bmap: dict, fn=bias_variant, since: datetime | None = None) -> tuple[list, list]:
@@ -113,9 +141,13 @@ def flips(journal_rows, bmap: dict, fn=bias_variant, since: datetime | None = No
         la = la if isinstance(la, datetime) else (datetime.fromisoformat(str(la)[:19]) if la else None)
         if la is None or (since and la.replace(tzinfo=None) < since):
             continue
-        pal, _f = analysis_parts(r)
+        pal, fe = analysis_parts(r)
         if not pal or "raw" not in pal:
             continue
+        rule = _rule_for(r, pal, fe or {})
+        if rule is None:
+            continue
+        pal, capf, thr = rule
         o, rr = outcome_of(r)
         if (rr or 0) < MIN_RR:
             continue
@@ -123,10 +155,12 @@ def flips(journal_rows, bmap: dict, fn=bias_variant, since: datetime | None = No
         if br is None:
             continue
         d = 1 if r["direction"] == "LONG" else -1
-        now, new = _opens(pal, d, bias_now(br), r["best_stage"]), _opens(pal, d, fn(br), r["best_stage"])
+        now = _opens(pal, d, bias_now(br), r["best_stage"], capf, thr)
+        new = _opens(pal, d, fn(br), r["best_stage"], capf, thr)
         if now == new:
             continue
-        (added if new else dropped).append(dict(o=o, rr=rr or 0.0, at=la, sym=r["symbol"], d=r["direction"], s=st))
+        (added if new else dropped).append(dict(o=o, rr=rr or 0.0, at=la, sym=r["symbol"], d=r["direction"], s=st,
+                                                 mkt="crypto" if (r.get("market_type") or "") == "crypto" else "fx"))
     return added, dropped
 
 

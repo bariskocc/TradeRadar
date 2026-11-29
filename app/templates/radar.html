@@ -29,11 +29,7 @@
                     <div class="flex items-center gap-1 mt-3">
                         <a href="{{ rq(tf_='4h') }}" class="px-3 py-1.5 rounded-lg text-xs font-medium transition {{ on_cls if tf == '4h' else off_cls }}">4H-15M</a>
                         <a href="{{ rq(tf_='1d') }}" class="px-3 py-1.5 rounded-lg text-xs font-medium transition {{ on_cls if tf == '1d' else off_cls }}">1D-1H</a>
-                        {# Supply / Demand (03.11): CRT'den ayri strateji, kendi sekmesi; olcum modu (sinyal acmaz). #}
-                        <span class="w-px h-5 bg-dark-600 mx-1"></span>
-                        <a href="{{ rq(tf_='sd') }}" class="px-3 py-1.5 rounded-lg text-xs font-medium transition {{ on_cls if tf == 'sd' else off_cls }}" title="Supply / Demand zones on 4H — measurement mode, no signals yet">S/D 4H</a>
-                        <a href="{{ rq(tf_='sd1h') }}" class="px-3 py-1.5 rounded-lg text-xs font-medium transition {{ on_cls if tf == 'sd1h' else off_cls }}" title="Supply / Demand zones on 1H (no altcoins) — measurement mode, tracked on 5m">S/D 1H</a>
-                        <a href="{{ rq(tf_='sd15m') }}" class="px-3 py-1.5 rounded-lg text-xs font-medium transition {{ on_cls if tf == 'sd15m' else off_cls }}" title="Supply / Demand zones on 15m (no altcoins) — set-and-forget only, tracked on 5m">S/D 15m</a>
+                        {# Supply / Demand sekmeleri (03.11) -- 29.11 (kullanici): S/D stratejisi komple kapatildi, sekmeler kaldirildi. #}
                     </div>
                     {% endif %}
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mt-2">
@@ -219,8 +215,9 @@ function modelBadge(model) {
 }
 
 const currentTf = {{ tf|tojson }};
+const SCORE_MAX = {"4h": {{ score_max_for("4h") }}, "1d": {{ score_max_for("1d") }}, "1w": {{ score_max_for("1w") }}};   // 29.11: 4H / 1D tavan 10
 
-// Supply / Demand sekmesi (03.11): satir CRT sutunlarindan degil `s.sd` alt sozlugunden kurulur.
+// S/D sekmesi (03.11; 29.11 kapatildi, asagidaki cagri yorumda): satir `s.sd` alt sozlugunden kurulurdu.
 function sdRow(s, badge) {
     const d = s.sd || {};
     const dash = '<span class="text-gray-600">-</span>';
@@ -316,14 +313,14 @@ async function loadRadar() {
         } else {
             body.innerHTML = data.symbols.map(s => {
                 const badge = COLOR_CLASSES[s.color] || COLOR_CLASSES.gray;
-                if (currentTf.startsWith('sd')) return sdRow(s, badge);
+                // if (currentTf.startsWith('sd')) return sdRow(s, badge);   // 29.11: S/D kapatildi
                 const hideRr = s.state === 'no_setup' || s.state === 'no_data';
                 const rr = hideRr || s.rr === null || s.rr === undefined ? '-' : s.rr;
                 const scoreNum = (s.score !== null && s.score !== undefined) ? Number(s.score) : null;
                 const score = scoreNum === null || Number.isNaN(scoreNum)
                     ? '-'
-                    : (scoreNum >= 11
-                        ? `<span class="text-accent-purple font-semibold">${scoreNum}/11</span> <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide text-accent-purple bg-accent-purple/10" title="Full confluence + SMT">Premium</span>`
+                    : (scoreNum >= (SCORE_MAX[currentTf] || 11)
+                        ? `<span class="text-accent-purple font-semibold">${scoreNum}/${SCORE_MAX[currentTf] || 11}</span> <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide text-accent-purple bg-accent-purple/10" title="Full confluence + SMT">Premium</span>`
                         : `${scoreNum}`);
                 return `<tr class="border-b border-dark-700/50 hover:bg-dark-700/30 transition">
                     <td class="px-2 py-2 font-medium text-white whitespace-nowrap">${s.symbol}</td>

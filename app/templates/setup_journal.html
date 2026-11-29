@@ -24,7 +24,7 @@
                     <div {% if sd_hub %}class="hidden"{% endif %}>
                         <label class="block text-xs text-gray-500 mb-1">STRATEGY</label>
                         <select name="tf" class="w-32 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white focus:outline-none focus:ring-1 focus:ring-accent-blue">
-                            {% for key, label in [('all', 'All (CRT)'), ('4h', '4H-15M'), ('1d', '1D-1H'), ('sd', 'S/D 4H'), ('sd1h', 'S/D 1H'), ('sd15m', 'S/D 15m')] %}
+                            {% for key, label in [('all', 'All'), ('4h', '4H-15M'), ('1d', '1D-1H')] %}
                             <option value="{{ key }}" {% if tf == key %}selected{% endif %}>{{ label }}</option>
                             {% endfor %}
                         </select>
@@ -172,6 +172,7 @@
                             <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap">TF</th>
                             <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap">SYMBOL</th>
                             <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap">DIRECTION</th>
+                            <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="CRT (C1) candle open, TSİ; tooltip: purge (C2) candle">SETUP</th>
                             <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="Ulastigi en ileri asama">FURTHEST STAGE</th>
                             <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="Son degerlendirmedeki asama">LAST STAGE</th>
                             <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap">DETAIL</th>
@@ -197,6 +198,7 @@
                             <td class="px-2 py-2 whitespace-nowrap">
                                 <span class="inline-flex px-2 py-0.5 rounded text-xs font-bold {% if r.direction == 'LONG' %}bg-green-500/15 text-green-400{% else %}bg-red-500/15 text-red-400{% endif %}">{{ r.direction }}</span>
                             </td>
+                            <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap" title="C2: {{ r.purge_time|fmt_date_tsi if r.purge_time else '-' }} TSİ">{{ r.crt_bar_time|fmt_date_tsi if r.crt_bar_time else '-' }}</td>
                             <td class="px-2 py-2 text-xs whitespace-nowrap {% if r.best_stage == 'waiting' %}text-green-400 font-bold{% else %}text-white{% endif %}">{{ stage_labels.get(r.best_stage, r.best_stage or '-') }}</td>
                             <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap">{{ stage_labels.get(r.last_stage, r.last_stage or '-') }}</td>
                             <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap">{{ r.detail or '-' }}</td>
@@ -226,7 +228,7 @@
                             <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap">{{ r.first_seen|fmt_date_tsi }}</td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="13" class="px-2 py-10 text-center text-sm text-gray-600">No setups match these filters</td></tr>
+                        <tr><td colspan="14" class="px-2 py-10 text-center text-sm text-gray-600">No setups match these filters</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

@@ -104,6 +104,11 @@
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
             Calendar
         </a>
+        <a href="/pairs" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
+            {% if active_page == 'pairs' %}bg-accent-blue/10 text-accent-blue font-medium{% else %}text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
+            Pairs
+        </a>
         <a href="/charts" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
             {% if active_page == 'charts' %}bg-accent-blue/10 text-accent-blue font-medium{% else %}text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/></svg>
@@ -158,7 +163,8 @@
             Watchlist
             {% set wb = watch_badges() %}{% if wb.crt %}<span class="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-accent-yellow/15 text-accent-yellow" title="Aksiyon bekleyen madde">{{ wb.crt }}</span>{% endif %}
         </a>
-        {# Supply / Demand (03.11, kullanici: "CRT ile karismasin") -- ayni sayfalar, ayri strateji sekmesi. #}
+        {# Supply / Demand (03.11) -- 29.11 (kullanici): S/D stratejisi komple kapatildi, menu blogu kapali (route'lar Dashboard'a yonlenir). #}
+        {% if false %}
         <p class="px-3 py-1.5 mt-4 text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Supply / Demand</p>
         <a href="/sd?view=signals" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
             {% if active_page == 'sd' and sd_view == 'signals' %}bg-accent-blue/10 text-accent-blue font-medium{% else %}text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">
@@ -186,6 +192,7 @@
             S/D Watchlist
             {% set wb = watch_badges() %}{% if wb.sd %}<span class="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-accent-yellow/15 text-accent-yellow" title="Aksiyon bekleyen madde">{{ wb.sd }}</span>{% endif %}
         </a>
+        {% endif %}
         {# Analytics ve Logs menuden kaldirildi (03.11, kullanici: "hic kullanmiyorum, gerekirse acariz"); /analytics ve /logs route'lari duruyor. #}
         {% if false %}
         <a href="/analytics" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition

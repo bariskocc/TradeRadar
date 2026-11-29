@@ -48,9 +48,10 @@ TABS = (("4h", "4H-15M"), ("1d", "1D-1H"))   # 22.11: 1W-4H kapatildi (config.W1
 #   29.09 IFVG'nin FVG'si C2 icinde olusmali (ifvg kalemi): tarih ILERLETILMEDI -- eski satirlar da
 #   izinli degerleri (0/1) tasiyor, yanlis alarm uretmez; pencereyi sifirlamak tum kalemleri korlestirirdi.
 #   4H 29.10: yeni skor tablosu (crt_engine.SCORE_V2_TFS) -- eski satirlar kural disi puan tasir.
+#   29.11: 4H SMT 0 + guclu C2 donusu +1, 4H / 1D tavan 10 (SMT dahil) -- eski satirlar eski tavani / SMT +2'yi tasir.
 RULES_SINCE = {
-    "4h": ce.SCORE_V2_SINCE.replace(tzinfo=timezone.utc),
-    "1d": ce.SCORE_V2_SINCE_TF["1d"].replace(tzinfo=timezone.utc),   # 11.11: 1D yeni skor tablosu
+    "4h": ce.SCORE_CAP10_SINCE.replace(tzinfo=timezone.utc),
+    "1d": ce.SCORE_CAP10_SINCE.replace(tzinfo=timezone.utc),   # 11.11 1D yeni tablo; 29.11 tavan 10
     "1w": datetime(2026, 9, 28, tzinfo=timezone.utc),
 }
 WINDOW = timedelta(days=7)
@@ -90,9 +91,11 @@ _NOTES: dict[tuple[str, str], str] = {
     ("1d", "wick"): "29.10: +2 kademesi (≥ %40) eklendi — Journal 1D: ≥ %40 +29 WR puanı, iki yarıda; 29.10 öncesi satırlar 0/1",
     ("1d", "c2_closed"): "25.09'dan beri açık C2 +1 almıyor, karar 03.10",
     ("1d", "base"): "25.09'dan beri yanlış renk de setup olur (0 puan)",
-    ("4h", "smt"): "29.10: altcoinde puan 0 (24.10'da +2 → +1; karar bandında SMT'li %48 / SMT'siz %69 TP önce). Sayfa "
-                   "bugünkü kuralla okur: +2 = FX + BTC/ETH, eski altcoin satırları 0'a çekilir. /izleme \"SMT +2 — "
-                   "segment bazında\", \"SMT doğru tanımla\"",
+    ("4h", "smt"): "29.11: 4H'te SMT puanı her sembolde 0 (FX kapandı, altcoin 29.10'dan beri 0; yalnız BTC↔ETH kalıyordu — iki "
+                   "ayda 4 setup). Ölçüm features.smt_div ile sürer; sayfa eski satırları 0'a çeker",
+    ("4h", "reclaim"): "29.11: güçlü C2 dönüşü (≥ %50) +1 eklendi — Journal 4H kripto karar bandında %87 / %39 TP önce (38 / 44), "
+                       "iki yarıda; eski satırlar features.reclaim_pct'den bugünkü kurala çekilir. ⚠ eklenen setupların çoğu "
+                       "dolmadan TP (dolan 5'te 1 TP / 4 SL)",
     ("1w", "htf"): "Yeni (28.09), henüz ölçüm yok",
     ("1w", "weekly"): "24.10 eklendi (eski yuva hep 0'dı); Journal: hizalı %53 TP, değil %14 · 7 gün dolana kadar "
                       "eski satırlar 0 taşır",
@@ -190,13 +193,11 @@ def _score_rows(strategy: str) -> list[dict]:
         {
             # 24.10 (kullanici karari): 4H altcoinde SMT +1 (sc.smt_bonus_for).
             "key": "smt", "label": "SMT divergence",
-            "points": (f"+{sc.SMT_QUALITY_BONUS} / +{sc.SMT_ALT_4H_BONUS}" if strategy == "4h"
-                       else f"+{sc.SMT_QUALITY_BONUS}"),
-            "rule": (f"Korele paritede SMT +{sc.SMT_QUALITY_BONUS}; altcoinde +{sc.SMT_ALT_4H_BONUS} (24.10'dan beri — "
-                     f"SMT'li altcoin setupları daha kötü gidiyordu) — tavandan SONRA eklenir" if strategy == "4h"
-                     else f"Korele paritede SMT +{sc.SMT_QUALITY_BONUS} — tavandan SONRA eklenir"),
-            "allowed": ({0, sc.SMT_ALT_4H_BONUS, sc.SMT_QUALITY_BONUS} if strategy == "4h"
-                        else {0, sc.SMT_QUALITY_BONUS}),
+            "points": (f"+{sc.SMT_4H_BONUS}" if strategy == "4h" else f"+{sc.SMT_QUALITY_BONUS}"),
+            "rule": ("29.11'den beri 4H'te puan yok (FX kapalı, altcoin 0; yalnız ölçülür)" if strategy == "4h"
+                     else f"Korele paritede SMT +{sc.SMT_QUALITY_BONUS} (1D altcoinde 0) — tavandan SONRA eklenir"
+                          + (f", skor {ce.SCORE_CAP_V2}'u aşamaz" if strategy in ce.SCORE_V2_TFS else "")),
+            "allowed": ({0, sc.SMT_4H_BONUS} if strategy == "4h" else {0, sc.SMT_QUALITY_BONUS}),
         },
     ]
     rows += [
@@ -227,10 +228,12 @@ def _score_rows(strategy: str) -> list[dict]:
         if d1v2:
             by["key_level"].update(rule="C2 bir key level'a dokunup saygı duydu: 1D FVG (C1'den önce oluşmuş, C2 bölgeye girip "
                                         "berisinde kapandı) · PWH/PWL/PMH/PML süpürmesi · EQH/EQL ya da SSL/BSL süpürmesi (11.11)")
+        if strategy in ce.STRONG_RECLAIM_TFS:   # 1D 11.11, 4H 29.11: guclu C2 donusu +1 (ayni kalem)
             rc = by["reclaim"]
             rc.update(label="C2 dönüşü", points=f"−{pen} / +1", allowed={-pen, 0, 1},
                       rule=f"C2, C1 aralığına %{ce.C2_RECLAIM_WEAK_PCT:g}'ten az geri döndüyse −{pen}; "
-                           f"en az %{int(ce.W1_STRONG_RECLAIM_PCT)}'sine geri kapandıysa +1 (11.11)")
+                           f"en az %{int(ce.W1_STRONG_RECLAIM_PCT)}'sine geri kapandıysa +1 "
+                           f"({'11.11' if d1v2 else '29.11'})")
         # c2_closed 4H'te puan degil bayrak (1 = C2 kapali; Journal suzgecleri okur), raw'a girmez
         by["c2_closed"].update(allowed={0, 1}, flag=True,
                                rule="29.10'da puan olarak kaldırıldı; kırılımda yalnız \"C2 kapalı\" bayrağı (toplama girmez)")
@@ -254,7 +257,7 @@ def _score_rows(strategy: str) -> list[dict]:
                            f"en az %{int(ce.W1_STRONG_RECLAIM_PCT)}'sine geri kapandıysa +1 (11.11)")
     for r in rows:
         r.setdefault("absent", False)
-        r["note"] = _RECLAIM_NOTE if r["key"] == "reclaim" else _NOTES.get((strategy, r["key"]), "")
+        r["note"] = _NOTES.get((strategy, r["key"])) or (_RECLAIM_NOTE if r["key"] == "reclaim" else "")
     return rows
 
 
@@ -297,7 +300,9 @@ def _trade_plan(strategy: str) -> dict:
 def _limits(strategy: str) -> dict:
     cfg = sc.STRATEGY_CFG.get(strategy) or {}
     max_score = int(cfg.get("max_score", sc.MAX_QUALITY_SCORE))
-    cap = ce.W1_SCORE_CAP if strategy == ce.W1_TIMEFRAME else max_score - sc.SMT_QUALITY_BONUS
+    # 29.11: 4H / 1D kalem tavani 10, SMT dahil skor da en fazla 10 (max_score)
+    cap = (ce.base_score_cap(strategy) if strategy in ce.SCORE_V2_TFS or strategy == ce.W1_TIMEFRAME
+           else max_score - sc.SMT_QUALITY_BONUS)
     return {"cap": cap, "max": max_score, "min": sc._min_score(cfg)}
 
 
@@ -355,6 +360,9 @@ def _filter_rows(strategy: str) -> list[dict]:
                      if sc.LTF_LIQ_SWEEP_ENABLED else "")
                   + " varsa önce o süpürülmeli; süpürülünce giriş yeni uçtan (SL yeni uç) — 28.10",
          "stage": "liq_unswept", "on": strategy in sc.LIQ_SWEEP_REQUIRED_TFS},
+        {"group": "Kapı",
+         "label": "Likidite kapısındaki setupta C2'den sonra bir HTF mumu C2 ucunun ötesinde kapanırsa setup biter — 29.11",
+         "stage": "liq_broken", "on": strategy in sc.LIQ_SWEEP_REQUIRED_TFS and bool(sc.LIQ_CRT_BREAK_CANCEL)},
         {"group": "Kapı", "label": "CISD / MSS onayı ve giriş seviyesi olmalı", "stage": "no_cisd", "on": True},
         {"group": "Kapı", "label": f"RR ≥ {rr:g}", "stage": "low_rr", "on": True},
         {"group": "Kapı",

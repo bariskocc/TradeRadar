@@ -65,7 +65,9 @@ W1_STRONG_RECLAIM_PCT = 50.0
 # 1W'deki `pd_monthly` yuvasi yerine `reclaim` kaleminin icinde: -4 (< %25) / 0 / +1 (>= W1_STRONG_RECLAIM_PCT).
 # Journal 1D (25.09+, levels_final, cezasiz, RR >= 2, TP once mi): >= %50 10 TP / 2 SL (%83), %25-50 17 / 25 (%40).
 # Orneklem kucuk; aday beklenmeden kullanici karariyla skora girdi -- izleme "Skor kalemleri — 1D".
-STRONG_RECLAIM_TFS = frozenset({"1d"})
+# 29.11 (kullanici karari, replay yok): 4H'te de +1 -- Journal 4H kripto 29.10+ RR >= 2, karar bandi (raw 5): >= %50 33 TP / 5 SL
+# (%87) vs 17 / 27 (%39), iki yarida, her fitil kademesinde; esik 6'da +34 setup (29'u dolmadan TP, dolan 5: 1 TP / 4 SL).
+STRONG_RECLAIM_TFS = frozenset({"1d", "4h"})
 W1_C2_HOURS = 168.0
 W1_SCORE_CAP = 8
 _W1_TAUTOLOGICAL_PD = frozenset({"PDH", "PDL", "PWH", "PWL"})
@@ -114,6 +116,18 @@ PURGE_WICK_SCORE_PCT = 0.10
 # 1W uyumu +1 ve bias'in reversal-at-PD dali KALIR (Journal 1D'de dojinin yanlis renkten iyi, 1W uyumunun lehte olmasi).
 # Karsi-olgu (Journal 1D 25.09+, RR >= 2, bias ters degil): sinyal 43 -> 59, TP once %69 -> %69 (IZLEME "1D yeni skor tablosu").
 SCORE_V2_TFS = frozenset({"4h", "1d"})
+# 29.11 (kullanici karari): yeni tabloda tavan 10, SMT DAHIL (4H SMT 0 + guclu C2 donusu +1 -> kalemler toplami 10; 1D kalemler
+# 11, 10'da kesilir, SMT +2 tavani asamaz). Eski: SMT'siz 9 + SMT 2 = 11. 1W 8 + 2 = 10 aynen.
+SCORE_CAP_V2 = 10
+SCORE_CAP10_SINCE = datetime(2026, 11, 29, 11, 28)   # 29.11 restart'i 14:28 TSİ (UTC; Skor Tablosu HESAP penceresi buradan baslar)
+
+
+def base_score_cap(tf: str | None) -> int:
+    """SMT'siz kalem toplaminin tavani: yeni tablo (4H/1D) 10, 1W 8, digerleri 9."""
+    t = (tf or "4h").lower()
+    return SCORE_CAP_V2 if t in SCORE_V2_TFS else (W1_SCORE_CAP if t == W1_TIMEFRAME else 9)
+
+
 SCORE_V2_SINCE = datetime(2026, 10, 29, 12, 0)   # 4H: restart sonrasi; oncesi eski tablo (rapor kumeleri buna gore keser)
 SCORE_V2_SINCE_TF = {"4h": SCORE_V2_SINCE, "1d": datetime(2026, 11, 11, 20, 0)}   # 1D: 11.11 restart'i
 PURGE_WICK_STRONG_PCT = 0.40     # fitil +2 esigi (Journal: < %10 %38 · %10-40 %53 · >= %40 %62)
@@ -901,6 +915,7 @@ def _calc_live_setup_bias(
             crt_high=float(crt["high"]),
             crt_bar_time=df_4h.index[crt_idx],
             c2_hours=c2_h,
+            sweep_extreme=float(rev["low"]) if direction == "LONG" else float(rev["high"]),
         )
         if ifvg_zone is not None:
             ifvg_score = 1
@@ -921,7 +936,9 @@ def _calc_live_setup_bias(
         # kural; 1D'de eski fitil kademesi de).
         strong_wick = bool(wick_score) and _purge_wick_ratio(crt_range, rev, direction) >= PURGE_WICK_STRONG_PCT
         old_htf = 2 if (htf_aligned or reversal_at_pd) else htf_score
-        v1_raw = raw - htf_score + old_htf + (1 if (tf == "1d" and strong_wick) else 0)
+        # 29.11: 4H guclu C2 donusu +1 eski tabloda yoktu -> v1_raw'dan dusulur
+        v1_raw = (raw - htf_score + old_htf + (1 if (tf == "1d" and strong_wick) else 0)
+                  - (1 if (tf == "4h" and reclaim_score == 1) else 0))
         v2_feats = {"v1_raw": v1_raw, "w1_align": weekly_score}
         if tf == "1d":
             # 1D: HTF'in kendisi 1D -- FVG bolgeleri 1D mumlardan (bar 1 gun), sonuc "1D FVG" etiketine yazilir
@@ -941,8 +958,8 @@ def _calc_live_setup_bias(
             wick_score = 2
         raw = (base_score + htf_score + weekly_score + key_level_score + wick_score + ifvg_score
                + reclaim_score)
-    # SMT'siz tavan 9 (1W: 8); +SMT 2 ile max 11 / 10 (premium).
-    score = max(0, min(W1_SCORE_CAP if is_w1 else 9, raw))
+    # SMT'siz tavan 9 (1W: 8; 29.11'den beri 4H/1D 10, SMT dahil -- base_score_cap); +SMT 2 ile max 11 / 10 (premium).
+    score = max(0, min(base_score_cap(tf), raw))
 
     if score >= (6 if (is_w1 or v2) else 7):
         bias = "BULLISH" if direction == "LONG" else "BEARISH"
@@ -2035,6 +2052,42 @@ def cisd_fvg_candidates(
     return out
 
 
+# 29.11 (kullanici karari, LINK 1D #252): IFVG inversion'i supurmenin ucundan SONRA olmali. 1D'de C2 butun gun:
+# 25.11 06:00 TSI'de invert olan 8.758-8.788 bolgesi 10:00'da asagi kirildi, fiyat 17:00'de 8.459'a supurdu, CISD
+# 17:00 -- motor yine o bolgeyi giris aldi (C2 icindeki mitigasyon sayilmiyor) ve fiyat bolgenin ALTINDAyken 18:00
+# mumunu "dolum" saydi (retest yoktu). Karakter degisimini yapan IFVG supurmeden sonra invert olandir. False eski kural.
+IFVG_INVERT_AFTER_EXTREME = True
+
+
+def _sweep_extreme_iloc(work: pd.DataFrame, direction: str, purge_ts, c2_hours: float | None,
+                        sweep_extreme: float | None) -> Optional[int]:
+    """Supurme ucunun LTF iloc'u (C2 acilisindan itibaren).
+
+    `sweep_extreme` verilmisse fiyatin o seviyeye ILK ulastigi mum (likidite supurmesinde yeni uc C2'den
+    sonra olabilir); bulunamazsa ya da verilmemisse C2 penceresindeki (kapanmis LTF mumlari) uc mumu."""
+    if purge_ts is None or work is None or work.empty:
+        return None
+    p0 = int(work.index.searchsorted(purge_ts, side="left"))
+    if p0 >= len(work):
+        return None
+    lows = work["low"].values
+    highs = work["high"].values
+    if sweep_extreme is not None:
+        ext = float(sweep_extreme)
+        tol = abs(ext) * 1e-9
+        for k in range(p0, len(work)):
+            if (direction == "LONG" and lows[k] <= ext + tol) or (direction == "SHORT" and highs[k] >= ext - tol):
+                return k
+    if c2_hours is None or c2_hours <= 0:
+        return None
+    p1 = int(work.index.searchsorted(purge_ts + pd.Timedelta(hours=float(c2_hours)), side="left"))
+    if p1 <= p0:
+        return None
+    if direction == "LONG":
+        return p0 + int(lows[p0:p1].argmin())
+    return p0 + int(highs[p0:p1].argmax())
+
+
 def detect_ltf_ifvg(
     df_ltf: Optional[pd.DataFrame],
     direction: str,
@@ -2044,6 +2097,7 @@ def detect_ltf_ifvg(
     crt_high: float | None = None,
     crt_bar_time=None,
     c2_hours: float | None = None,
+    sweep_extreme: float | None = None,
 ) -> Optional[IFVGZone]:
     """En son olusan acik IFVG (varlik / skor kalemi icin). Adaylarin hepsi:
     `detect_ltf_ifvgs`. Entry secimi bu fonksiyonu KULLANMAZ -- 27.09'dan beri
@@ -2051,7 +2105,7 @@ def detect_ltf_ifvg(
     zones = detect_ltf_ifvgs(
         df_ltf, direction, purge_time,
         crt_low=crt_low, crt_high=crt_high,
-        crt_bar_time=crt_bar_time, c2_hours=c2_hours,
+        crt_bar_time=crt_bar_time, c2_hours=c2_hours, sweep_extreme=sweep_extreme,
     )
     return zones[-1] if zones else None
 
@@ -2065,6 +2119,7 @@ def detect_ltf_ifvgs(
     crt_high: float | None = None,
     crt_bar_time=None,
     c2_hours: float | None = None,
+    sweep_extreme: float | None = None,
 ) -> list[IFVGZone]:
     """CRT C1 icindeki, invert edilmis, henuz mitigate edilmemis LTF IFVG.
 
@@ -2079,6 +2134,10 @@ def detect_ltf_ifvgs(
 
     Bosluk (gap = z_hi - z_lo) son 20 LTF mumunun ort. range'inin
     MIN_IFVG_GAP_RANGE_FRAC katindan kucukse aday elenir (gurultu filtresi).
+
+    29.11 (`IFVG_INVERT_AFTER_EXTREME`, kullanici -- LINK 1D #252): FVG'nin ILK inversion'i supurmenin UCUNDAN
+    (C2'nin dibi/tepesi; likidite supurulduyse yeni uc -- `sweep_extreme`) sonra olmali: karakter degisimini o
+    yaptirmali. Uctan once invert olmus bolge eskidir -- sonradan yeniden invert olsa da aday degil.
     """
     if df_ltf is None or df_ltf.empty or purge_time is None:
         return []
@@ -2108,6 +2167,7 @@ def detect_ltf_ifvgs(
     if anchor_ts is not None:
         # Sol mum C2 (eski kural: CRT) baslangicindan once olmasin (3'lu FVG).
         start_i = max(1, int(work.index.searchsorted(anchor_ts, side="left")) + 1)
+    ext_k = _sweep_extreme_iloc(work, direction, purge_ts, c2_hours, sweep_extreme)         if IFVG_INVERT_AFTER_EXTREME else None
     picked: list[IFVGZone] = []
     for i in range(start_i, n - 1):
         a = work.iloc[i - 1]
@@ -2142,13 +2202,20 @@ def detect_ltf_ifvgs(
                 break
         if inverted_k is None:
             continue
+        if ext_k is not None and inverted_k < ext_k:
+            # 29.11 (kullanici): ILK inversion supurme ucundan once -> karakter degisimi yaptiramamis, bolge eskidi.
+            # Uctan sonra yeniden invert olsa da aday degil (LINK 1D #252: 8.758-8.788 06:00 TSI'de invert, 20:00'de
+            # yeniden; taze bolge 11:00-13:00 TSI'nin 8.676-8.698'i). Uc mumunun kendisi inversion olabilir.
+            continue
         c2_end = None
         if c2_hours is not None and c2_hours > 0 and purge_ts is not None:
             c2_end = purge_ts + pd.Timedelta(hours=float(c2_hours))
         mitigated = False
         for k in range(inverted_k + 1, n):
             bar_ts = work.index[k]
-            if c2_end is not None and bar_ts < c2_end:
+            # C2 icindeki LTF ekstrem mitigasyon sayilmiyordu (purge fitili bolgeyi iptal etmesin). 29.11'den beri
+            # inversion supurme ucundan sonra oldugu icin fitil inversion'dan oncedir; istisna yalniz eski kuralda.
+            if not IFVG_INVERT_AFTER_EXTREME and c2_end is not None and bar_ts < c2_end:
                 continue
             if want_bear and float(work.iloc[k]["low"]) < z_lo:
                 mitigated = True

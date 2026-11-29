@@ -255,19 +255,19 @@
                             </td>
                             <td class="px-2 py-2 whitespace-nowrap">
                                 {% if signal.bias_score is not none %}
-                                {% set score_n = signal.bias_score|int %}
+                                {% set score_n = signal.bias_score|int %}{% set smax = score_max_for(signal.timeframe, score_n) %}
                                 {% if score_n < 0 %}{% set score_n = 0 %}{% endif %}
-                                {% if score_n > 11 %}{% set score_n = 11 %}{% endif %}
-                                {% set pct = ((score_n / 11) * 100)|int %}
+                                
+                                {% set pct = ((score_n / smax) * 100)|int %}
                                 <div class="flex items-center gap-1.5 min-w-[88px]">
                                     <div class="flex-1 h-2 rounded-full bg-dark-600 overflow-hidden">
-                                        <div class="h-full rounded-full {% if score_n >= 11 %}bg-accent-purple{% elif score_n >= min_score_for(signal.timeframe) %}bg-green-400{% elif score_n >= 4 %}bg-orange-400{% else %}bg-gray-400{% endif %}"
+                                        <div class="h-full rounded-full {% if score_n >= smax %}bg-accent-purple{% elif score_n >= min_score_for(signal.timeframe) %}bg-green-400{% elif score_n >= 4 %}bg-orange-400{% else %}bg-gray-400{% endif %}"
                                              style="width: {{ pct }}%"></div>
                                     </div>
-                                    <span class="text-xs font-bold whitespace-nowrap {% if score_n >= 11 %}text-accent-purple{% elif score_n >= min_score_for(signal.timeframe) %}text-green-400{% elif score_n >= 4 %}text-orange-400{% else %}text-gray-400{% endif %}">
-                                        {{ score_n }}/11
+                                    <span class="text-xs font-bold whitespace-nowrap {% if score_n >= smax %}text-accent-purple{% elif score_n >= min_score_for(signal.timeframe) %}text-green-400{% elif score_n >= 4 %}text-orange-400{% else %}text-gray-400{% endif %}">
+                                        {{ score_n }}/{{ smax }}
                                     </span>
-                                    {% if score_n >= 11 %}
+                                    {% if score_n >= smax %}
                                     <span class="inline-flex px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-accent-purple/15 text-accent-purple" title="Tam konfluans + SMT">Premium</span>
                                     {% endif %}
                                 </div>

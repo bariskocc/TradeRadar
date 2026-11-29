@@ -51,6 +51,7 @@ STAGES: list[tuple[str, str]] = [
     ("target_taken", "Target already taken"),
     ("low_quality", "Score < 7"),
     ("liq_unswept", "Nearby liquidity not swept yet"),
+    ("liq_broken", "CRT broken while waiting for liquidity (29.11)"),
     ("no_cisd", "No entry levels / MSS"),
     ("low_rr", "RR < 2"),
     ("score7", "Score-7 gate"),
@@ -201,6 +202,11 @@ CFVG_BARS_AFTER = 2
 CFVG_STATE = "_cfvg"
 # CISD / MSS kapanisla kirilim tohumu (29.09): scanner `_break_seed` -> `retrace["brk"]`. Varyant degildir.
 BREAK_SEED = "_brk"
+# Motorun dolum aramasinin basladigi an (29.11): CISD onay mumu / bolgenin olustugu mum. 1D'de C2 kapanisinda yeniden
+# dondurulen satirda C2 penceresi bu andan geriye oynatilir (`_replay_c2_window`). Varyant degildir.
+FILL_FROM_SEED = "_ff"
+# Geri oynatma yalniz 1D'de (29.11, kullanici: "1W ile ilgili kodlar kapali olmali" -- strateji 22.11'de kapandi).
+C2_REPLAY_STRATEGIES = frozenset({"1d"})
 # CISD retest SONRASI IFVG (rfvg, 03.10, kullanici istegi): CISD seviyesi retest edildikten sonra LTF'de
 # YENI bir FVG olusup ters kapanisla invert olursa (LONG: dusus FVG'si, kapanis ustunde) o bolgenin
 # ust/orta/alt noktasina limit emri. Soru: "retest sonrasi IFVG ikinci bir konfirme mi -- bu girisler
@@ -347,6 +353,7 @@ def _entries_init(rec: dict) -> dict | None:
         return None
     seed = cands.pop(CFVG_STATE, None)     # CISD kirilim FVG'si: seviye henuz olusmamis olabilir
     cands.pop(BREAK_SEED, None)            # retrace'e gider (`_retrace_init`)
+    cands.pop(FILL_FROM_SEED, None)        # C2 penceresi geri oynatmasi (`note` -> `_replay_c2_window`)
     out: dict = {}
     for name in ENTRY_VARIANTS:
         e = cands.get(name)
@@ -1131,6 +1138,52 @@ def _refreeze_at_c2_close(rec: dict, stage: str, now, why: str = "c2_close") -> 
     rec["best_stage"], rec["best_stage_at"] = stage, now
 
 
+def _replay_c2_window(rec: dict, replay_from) -> None:
+    """1D: C2 kapanisinda yeniden dondurulen seviyelerle C2 penceresini geriye oynat (29.11; 1W'de yok, C2_REPLAY_STRATEGIES).
+
+    Vaka OILBRENT 1D #28708: fiyat son girise C2 icinde (CISD'den sonra) dokunup TP'ye gitti, Journal takibi donma anindan
+    basladigi icin "TP before entry" yazdi (kripto denetimi: 75 "TP before entry"in 15'i aslinda dolup TP olmustu). Oynatilan
+    mumlar: motorun dolum aramasinin basladigi an (`replay_from`, CISD onayi / bolgenin olustugu mum) SONRASI acilan ve donmadan
+    ONCE kapanan LTF mumlari -- `_bar_before_levels`'in atladigi aralik. Donma aninda olusan mum canli akista sayilir (first_bar).
+    Ana sonuc, golge stoplar ve giris varyantlari oynatilir; retrace / prefill oynatilmaz (tanimlari donma anindaki fiyattan).
+    Sonuc `pre_c2["rp"]`: from, n (mum), fill (dolum mumu). Hata yutulur.
+    """
+    pre = rec.get("pre_c2") or {}
+    rp = pre.setdefault("rp", {"from": _iso(replay_from), "n": 0})
+    store, resolver = _STATE.get("store"), _STATE.get("resolver")
+    if store is None or resolver is None:
+        rp["why"] = "no_store"
+        return
+    try:
+        df = store.get_df(resolver(rec["symbol"]), LTF_OF.get(rec["strategy"], "1h"))
+        if df is None or df.empty:
+            rp["why"] = "no_bars"
+            return
+        delta = _LTF_DELTA.get(rec["strategy"], timedelta(hours=1))
+        la = rec["levels_at"]
+        n = 0
+        for ts, h, lo, cl in zip(df.index, df["high"], df["low"], df["close"]):
+            bt = _naive_utc(ts)
+            if bt <= replay_from or bt + delta > la:
+                continue
+            h, lo, cl = float(h), float(lo), float(cl)
+            if rec.get("outcome") in TRACKING:
+                _apply_bar(rec, bt, h, lo)
+            if rec.get("shadow"):
+                _apply_shadow(rec, bt, h, lo)
+            if rec.get("entries"):
+                _apply_entries(rec, bt, h, lo, cl)
+            n += 1
+        rp["n"] = n
+        if rec.get("entry_touched_at") is not None:
+            rp["fill"] = _iso(rec["entry_touched_at"])
+            log.info("JOURNAL C2 REPLAY %s %s %s: C2 icinde dolum %s (%d mum, sonuc %s)", rec["strategy"], rec["symbol"],
+                     rec["direction"], rec["entry_touched_at"], n, rec.get("outcome"))
+    except Exception:
+        rp["why"] = "error"
+        log.exception("setup_journal C2 replay failed for %s %s", rec.get("strategy"), rec.get("symbol"))
+
+
 def _differs(rec: dict, entry, sl, tp) -> bool:
     """Donmus seviye verilenden farkli mi (goreli 1e-7 -- yuvarlama gurultusu degil, gercek fark)."""
     for k, v in (("entry", entry), ("sl", sl), ("tp", tp)):
@@ -1297,6 +1350,7 @@ def note(
         key = _key(strategy, symbol, direction, purge_time)
         rec = _CACHE.get(key)
         changed = False
+        replay_from = None
         if rec is None:
             rec = {"id": None, "strategy": key[0], "symbol": symbol, "direction": direction,
                    "purge_time": key[3], "first_seen": now, "best_stage": stage, "best_stage_at": now,
@@ -1451,6 +1505,13 @@ def note(
             # sonradan degisen skor (C2 kapanisi, SMT) ile sonucu eslestirmek yaniltici olur.
             rec["parts_at_levels"] = dict(rec.get("score_parts") or {}) or None
             rec["features_at_levels"] = dict(rec.get("features") or {}) or None
+            pre = rec.get("pre_c2") or {}
+            if (key[0] in C2_REPLAY_STRATEGIES and pre.get("why") == "c2_close" and "rp" not in pre
+                    and stage != SIGNAL_STAGE):
+                replay_from = _naive_utc((entries or {}).get(FILL_FROM_SEED))
+                pre["rp"] = {"from": _iso(replay_from), "n": 0}
+                if replay_from is None:
+                    pre["rp"]["why"] = "no_seed"     # CISD onayi yok (elenen aday / seviyesi onizlemeden)
             changed = True
         # 03.10: skorun SINYAL (oncelikli) ya da C2 KAPANISI anindaki kopyasi -- `parts_at_levels` ilk gorulmede
         # donuyor; 1D/1W'de o an genelde C2 acik ve skor sonra yukseliyor (GBPJPY 1D #136: donmus 0, sinyal 7;
@@ -1480,6 +1541,8 @@ def note(
         elif rec.get("levels_at") is not None and rec.get("outcome") is None:
             rec["outcome"] = "pending"
             changed = True
+        if replay_from is not None and rec.get("outcome") == "pending":
+            _replay_c2_window(rec, replay_from)
         seen = rec.get("_flushed_seen")
         if changed or seen is None or now - seen >= _TOUCH_EVERY:
             _DIRTY.add(key)
@@ -1790,6 +1853,8 @@ def _merge_row(rec: dict, row: SetupJournal) -> None:
 
 async def ensure_loaded(session, store=None, symbol_resolver=None) -> None:
     """Ilk cagrida son KEEP gunun kayitlarini yukle, izlenenleri store mumlariyla telafi et."""
+    if store is not None and symbol_resolver is not None:
+        _STATE["store"], _STATE["resolver"] = store, symbol_resolver     # 29.11: C2 penceresi geri oynatmasi
     if _STATE["loaded"]:
         return
     _STATE["loaded"] = True
@@ -1797,6 +1862,8 @@ async def ensure_loaded(session, store=None, symbol_resolver=None) -> None:
         since = _now() - KEEP
         rows = (await session.execute(select(SetupJournal).where(SetupJournal.last_seen >= since))).scalars().all()
         for row in rows:
+            if row.strategy in SD_TP_UPDATE_STRATEGIES:
+                continue    # 29.11 (kullanici): S/D kapatildi -- eski S/D satirlari yuklenmez, izlenmez (DB'de duruyor)
             key = _key(row.strategy, row.symbol, row.direction, row.purge_time)
             rec = _CACHE.get(key)
             if rec is None:

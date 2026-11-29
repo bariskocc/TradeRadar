@@ -102,6 +102,7 @@ def collect(rows, strategy: str | None = None, all_levels: bool = False, old_4h:
         out.append(dict(s=st, pal=pal, o=o, rr=rr or 0.0, seg=seg, smt_ok=fe.get("smt_possible"),
                         smt_div=fe.get("smt_div"),   # 29.10: SMT bulundu mu (puandan bagimsiz; 4H altcoin puan 0)
                         v1_raw=fe.get("v1_raw"),     # 29.10: 4H eski tablonun ham toplami (SMT / CISD haric)
+                        reclaim_pct=fe.get("reclaim_pct"),   # 29.11: 4H guclu C2 donusu +1 eski satirlara
                         first_seen=_get(r, "first_seen"), cand=candidate_values(r, pal, fe)))
     # 29.10: butun kalemler BUGUNKU kuralla okunsun -- eski 4H altcoin SMT puani raw/score'dan dusulur (karar bandi
     # raw'a bagli; normalize edilmeyince FVG/OB gibi kalemler eski SMT puaniyla yanlis banda dusuyordu).
@@ -225,18 +226,26 @@ def has_smt(x) -> bool:
 
 
 def normalize_smt(sub, strategy: str) -> list[dict]:
-    """4H altcoin SMT bonusu 24.10 +2 -> +1, 29.10 +1 -> 0 (`scanner.smt_bonus_for`). Eski altcoin satirlari bugunku
-    bonusa cekilir (SMT haric raw ayni) ki SMT kalemi bugunku kuralla okunsun: 4H'te +2 = FX + BTC/ETH, altcoin 0.
+    """Eski 4H satirlarini BUGUNKU kurala ceker (adi tarihsel). SMT: altcoin 24.10 +2 -> +1, 29.10 0; 29.11'den beri 4H'te
+    her sembolde 0 (`scanner.smt_bonus_for`) -- SMT puani raw'dan dusulur, `smt_div` = 1 kalir. Guclu C2 donusu +1 (29.11,
+    `crt_engine.STRONG_RECLAIM_TFS`): eski satirda reclaim 0 ve `reclaim_pct` >= esik ise +1. Skor bugunku tavanla (10).
     Sonuc skora bagli degil."""
     if strategy != "4h":
         return sub
+    from app.crt_engine import STRONG_RECLAIM_TFS, W1_STRONG_RECLAIM_PCT, base_score_cap
+    cap = base_score_cap("4h")
     out = []
     for x in sub:
-        smt = x["pal"].get("smt") or 0
-        if x["seg"] == "alt" and smt > 0:
-            raw = (x["pal"].get("raw") or 0) - smt
-            # SMT bulunmustu: `has_smt` gormeye devam etsin; skor bugunku tavanla (4H 9, SMT yok)
-            x = dict(x, smt_div=1, pal=dict(x["pal"], smt=0, raw=raw, score=min(9, max(0, raw))))
+        pal = x["pal"]
+        smt = pal.get("smt") or 0
+        rc_add = int("4h" in STRONG_RECLAIM_TFS and (pal.get("reclaim") or 0) == 0
+                     and isinstance(x.get("reclaim_pct"), (int, float)) and x["reclaim_pct"] >= W1_STRONG_RECLAIM_PCT)
+        if smt > 0 or rc_add:
+            raw = (pal.get("raw") or 0) - smt + rc_add
+            # SMT bulunmustu: `has_smt` gormeye devam etsin
+            x = dict(x, smt_div=1 if smt > 0 else x.get("smt_div"),
+                     pal=dict(pal, smt=0, raw=raw, score=min(cap, max(0, raw)),
+                              reclaim=(pal.get("reclaim") or 0) + rc_add))
         out.append(x)
     return out
 

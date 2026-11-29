@@ -165,6 +165,40 @@ async def _p_be_1r(db: AsyncSession) -> Progress:
     return Progress(bars=[Bar("kuraldan sonra kapanan 4H işlem", n, 30)], note=note)
 
 
+async def _p_reclaim_4h(db: AsyncSession) -> Progress:
+    """29.11: 4H guclu C2 donusu +1 canlida. Kuraldan sonra DOLUP kapanan 4H kripto islemler, ikiye ayrilir: "+1 ile gecen"
+    (Journal kirilimi reclaim = +1 ve +1'siz raw esigin altinda) / digerleri. Dolum bazli R -- Journal'in TP-once olcusu
+    eklenen setuplarda yaniltici (cogu dolmadan TP; IZLEME "4H skor tablosu: SMT 0 + guclu C2 donusu +1")."""
+    from app.crt_engine import SCORE_CAP10_SINCE
+    from app.scanner import MIN_QUALITY_SCORE_4H
+    rows = (await db.execute(
+        select(Signal.rr_value, SetupJournal.score_parts).select_from(Signal).join(
+            SetupJournal, and_(SetupJournal.strategy == Signal.timeframe, SetupJournal.symbol == Signal.symbol,
+                               SetupJournal.direction == Signal.direction, SetupJournal.purge_time == Signal.purge_time),
+            isouter=True,
+        ).where(
+            Signal.timeframe == "4h", Signal.market_type == "crypto", Signal.closed_at.is_not(None),
+            Signal.entry_filled_time >= SCORE_CAP10_SINCE,
+        )
+    )).all()
+    add, rest = [], []
+    for r in rows:
+        try:
+            pp = json.loads(r.score_parts) if r.score_parts else {}
+        except ValueError:
+            pp = {}
+        added = (pp.get("reclaim") == 1 and int(pp.get("raw") or 0) - 1 < MIN_QUALITY_SCORE_4H)
+        (add if added else rest).append(float(r.rr_value or 0))
+
+    def _s(v):
+        if not v:
+            return "yok"
+        w = sum(1 for x in v if x > 0.05)
+        return f"{len(v)} işlem · WR %{100 * w / len(v):.0f} · R/işlem {sum(v) / len(v):+.2f}"
+    return Progress(bars=[Bar("+1 ile eşiği geçip dolan, kapanan 4H işlem", len(add), 15)],
+                    note=f"+1 ile geçen: {_s(add)} | diğer 29.11+ 4H: {_s(rest)}")
+
+
 PARTIAL_OFF_SINCE = datetime(2026, 11, 22)   # 22.11: 4H/1D kismi kar kapandi (scanner STRATEGY_CFG)
 
 
@@ -743,6 +777,65 @@ async def _p_c1_shape(db: AsyncSession) -> Progress:
     return Progress(bars=[Bar("TP fitili ≥ 0.40", await _n(col >= 0.40), 100), Bar("kısa fitil", await _n(col < 0.40), 100)])
 
 
+C1_WEAK_SINCE = datetime(2026, 10, 29)   # 4H yeni skor tablosu (crt_engine.SCORE_V2_TFS) -- skor kapisi taklidi ayni tabloyla
+
+
+async def _p_c1_weak(db: AsyncSession) -> Progress:
+    """29.11 (kullanici): 4H C1 govde filtresi (c1_weak, 30.09) kazanan mi eliyor? Eliminated sayfasi TP once olcusune
+    gecince 4H kriptoda "Kazanc kesiyor" cikti. Karar kumesi: 4H kripto c1_weak satirlari, purge >= 29.10, RR >= 2, filtre
+    olmasaydi sinyal olabilirdi (skor >= 6, bias ters degil, teyit kapisi: key level ya da guclu CISD). Kiyas: ayni donemde
+    BUTUN kapilari gecmis 4H kripto setuplar (sinyal dolsun dolmasin + market_off; golge k=1) -- `eliminated._baseline` kurali.
+    Sonuc TP once mi (24.10); dolum bazli WR ikinci satir. Tetik taraf basina 60 cozulmus."""
+    from app.score_outcome import THR, outcome_of, wr_test
+    from app.setup_journal import analysis_parts
+    t = SetupJournal.__table__
+    base_q = (t.c.strategy == "4h", t.c.market_type == "crypto", t.c.purge_time >= C1_WEAK_SINCE)
+    weak = (await db.execute(select(t).where(*base_q, t.c.best_stage == "c1_weak", t.c.rr >= 2.0)
+                             .order_by(t.c.purge_time))).mappings().all()
+    gw = []   # (sonuc) karar kumesi
+    for r in weak:
+        pal, _fe = analysis_parts(r)
+        if not pal or "key_level" not in pal:
+            continue
+        if (r["score"] or 0) < THR["4h"] or (pal.get("htf") or 0) < 0:
+            continue
+        if not pal.get("key_level") and not pal.get("cisd"):
+            continue
+        gw.append(r["outcome"])
+    passed = (await db.execute(select(t.c.best_stage, t.c.outcome, t.c.shadow, t.c.entries, t.c.rr).where(
+        *base_q, or_(t.c.outcome == "signal", t.c.best_stage.in_(("waiting", "week_close", "market_off")))))).all()
+    gb = []
+    for _st, o, sh, ent, rr in passed:
+        o2, rr2 = outcome_of({"outcome": o, "shadow": sh, "entries": ent, "rr": rr})
+        if (rr2 or 0.0) >= 2.0:
+            gb.append(o2)
+
+    def _s(outs: list, fill_only: bool = False) -> dict:
+        wins = ("win",) if fill_only else ("win", "tp_before_entry")
+        w = sum(1 for o in outs if o in wins)
+        l_ = sum(1 for o in outs if o == "loss")
+        return {"res": w + l_, "w": w, "l": l_, "wr": (w / (w + l_) * 100) if w + l_ else None,
+                "tbe": sum(1 for o in outs if o == "tp_before_entry")}
+
+    sw, sb = _s(gw), _s(gb)
+    fw, fb = _s(gw, True), _s(gb, True)
+
+    def _t(s):
+        return f"{s['w']} / {s['l']} (%{s['wr']:.0f})" if s["res"] else "çözülmüş yok"
+    note = f"c1_weak TP önce {_t(sw)}, {sw['tbe']}'i dolmadan · kapıları geçenler {_t(sb)}, {sb['tbe']}'i dolmadan"
+    if sw["res"] and sb["res"]:
+        d, p_hi, _p_lo = wr_test(sw, sb)
+        note += f" · fark {d:+.0f} puan (p {p_hi:.2f})"
+    note += f" · dolum bazlı: c1_weak {_t(fw)} · geçenler {_t(fb)}"
+    res_w = [o for o in gw if o in ("win", "tp_before_entry", "loss")]
+    if len(res_w) >= 10:
+        h = len(res_w) // 2
+        halves = [_s(res_w[:h]), _s(res_w[h:])]
+        note += " · c1_weak yarılar " + " / ".join(f"%{x['wr']:.0f}" for x in halves)
+    return Progress(bars=[Bar("c1_weak karar kümesi (çözülmüş)", sw["res"], 60),
+                          Bar("kapıları geçen 4H kripto (çözülmüş)", sb["res"], 60)], note=note)
+
+
 async def _p_cisd_mss(db: AsyncSession) -> Progress:
     """Kapilardan gecmis, dolumdan once kapanisla kirilim olculmus cozulmus setup: sadece CISD / CISD + MSS (20)."""
     import json as _json
@@ -960,11 +1053,13 @@ def _pot1d_row(label: str, g: list) -> tuple[list, dict]:
 
 def _pot1d_near(r) -> bool:
     """Kil payi: sinyale donmesine bir adim kalan -- skor esigin 1 altinda (1D 6, altcoin 7 -> 5 / 6) ya da RR 1.8-2."""
-    gate = (r.get("gate") or "").lower()
+    # 29.11: etiket yerine KAPI KODU -- 28.11'de sutun Turkcelesince ("Skor eşiğin altında") Ingilizce etiket eslesmesi
+    # ("score below") hic tutmuyordu, kil payi 0 gosteriyordu.
+    gate = r.get("gate_code") or ""
     alt = (r.get("symbol") or "").endswith("USDT.P") and r.get("symbol") not in ("BTCUSDT.P", "ETHUSDT.P")
-    if gate.startswith("score below"):
+    if gate == "low_quality":
         return (r.get("score") or 0) >= (6 if alt else 5)
-    if gate.startswith("r:r below"):
+    if gate == "low_rr":
         return 1.8 <= float(r.get("rr") or 0) < 2.0
     return False
 
@@ -1035,6 +1130,12 @@ async def _p_pot_1d(db: AsyncSession) -> Progress:
 
 BIAS_FID_SINCE = datetime(2026, 10, 22)   # 21.10 hiz siniri (100410) tekrar denemesi canli -- oncesinde restart'ta bos seri bias'i bozuyordu
 BIAS_FID_DAYCHANGE = timedelta(minutes=35)
+# Nedeni bulunup DUZELTILEN olaylar (29.11): sembol, pencere (first_seen, UTC), neden. Sayactan dusulur, notta ayri yazilir --
+# alarm kalici 4'te kalmasin, yeni hata 1'den baslasin. Yalniz kok nedeni kodda kapatilmis olay buraya girer.
+BIAS_FID_KNOWN = [
+    ("US100", datetime(2026, 11, 26, 0, 8), datetime(2026, 11, 27, 0, 9),
+     "26.11 US100: günlük yenilemede derin 1H çekimi yarım kaldı (100410), seri 20–25.11 boşluklu — 29.11 düzeltildi"),
+]
 
 
 async def _p_bias_fidelity(db: AsyncSession) -> Progress:
@@ -1064,7 +1165,11 @@ async def _p_bias_fidelity(db: AsyncSession) -> Progress:
                              .where(t.c.strategy.in_(("4h", "1d")), t.c.first_seen >= BIAS_FID_SINCE,
                                     t.c.htf_bias.is_not(None)))).all()
     cnt: dict[tuple, list] = {}
+    known = 0
     for st, sym, mk, fs, ls, hb in rows:
+        if any(sym == ks and k0 <= fs < k1 for ks, k0, k1, _ in BIAS_FID_KNOWN):
+            known += 1
+            continue
         a, b = closed(sym, fs), closed(sym, ls)
         if a is None or b is None or a[0] != b[0]:
             continue   # gun degistirmis satir: htf_bias hangi gune ait belli degil
@@ -1079,11 +1184,15 @@ async def _p_bias_fidelity(db: AsyncSession) -> Progress:
     for st in ("4h", "1d"):
         for seg in ("kripto", "FX"):
             d, g = cnt.get((st, seg, True), [0, 0]), cnt.get((st, seg, False), [0, 0])
-            table.append([st.upper(), seg, f"{d[1]} / {d[0]}", f"{g[1]} / {g[0]}"])
+            # 29.11 (kullanici): 4H kripto disi sinyal acmiyor ama satir kalir -- 1D FX bias'i ayni seriden; veri hatasini
+            # (26.11 US100 yarim seri) yakalayan bu satirdi, 1D FX orneklemi cok kucuk.
+            seg_lbl = "FX (sinyal kapalı, veri sensörü)" if (st, seg) == ("4h", "FX") else seg
+            table.append([st.upper(), seg_lbl, f"{d[1]} / {d[0]}", f"{g[1]} / {g[0]}"])
     # Cubuk = ALARM (22.11): yanlis bias 1 olunca madde "aksiyon bekliyor"a duser. Orneklem tabloda / notta.
     return Progress(bars=[Bar("yanlış bias (1 olunca aksiyon)", bad_dc + bad_in, 1)],
                     note=f"yanlış bias: gün dönümü {bad_dc}/{n_dc} · gün içi {bad_in}/{n_in} (0 olmalı) · "
-                         f"{BIAS_FID_SINCE:%d.%m}'den beri, restart'ta sıfırlanmaz",
+                         f"{BIAS_FID_SINCE:%d.%m}'den beri, restart'ta sıfırlanmaz"
+                         + (f" · bilinen/düzeltilmiş olay hariç: {known} satır ({len(BIAS_FID_KNOWN)} olay)" if known else ""),
                     table=table)
 
 
@@ -1729,7 +1838,8 @@ async def _p_bias_neutral(db: AsyncSession) -> Progress:
     sa, sd = bv.stats(a), bv.stats(d)
     return Progress(bars=[Bar("4H varyantın eklediği — çözülmüş", sa["res"], bv.NEED_ADDED),
                           Bar("4H varyantın düşürdüğü — çözülmüş", sd["res"], bv.NEED_DROPPED)],
-                    note="hipotez verisi (04.10–28.10): eklenen 23 TP / 15 SL (dolum +0.80 R/işlem), düşen 3 TP / 10 SL · "
+                    note="29.11: karşı-olgu bugünkü skor tablosu / eşiğiyle (28.10–29.11 sabit eşik 7 + eski tavan kullanıyordu) · "
+                         "hipotez verisi (04.10–28.10): eklenen 23 TP / 15 SL, düşen 3 TP / 10 SL · "
                          "rapor: python scripts/bias_neutral_stat.py")
 
 
@@ -1822,9 +1932,10 @@ async def _p_retest_ifvg(db: AsyncSession) -> Progress:
             b[r.strategy] += (near.get("rr") or 0) >= 2.0 and near.get("o") in ("win", "loss")
         else:
             n[r.strategy] += 1
-    return Progress(bars=[Bar("4H IFVG oluşan setup (A)", n["4h"], 30)],
-                    note=f"1D A {n['1d']}/30 · 1W A {n['1w']}/30 · B (CISD RR < 2) 4H {b['4h']} / 1D {b['1d']} / "
-                         f"1W {b['1w']} (eşik 20)")
+    # 29.11 (kullanici onayi): 4H A karara baglandi (CISD kalir, -0.18) -> tetik artik 1D A; B notta (esik 20).
+    return Progress(bars=[Bar("1D IFVG oluşan setup (A)", n["1d"], 30)],
+                    note=f"4H A {n['4h']} (29.11 karar: CISD kalır) · B (CISD RR < 2) 4H {b['4h']} / 1D {b['1d']} "
+                         f"(eşik 20)")
 
 
 async def _p_score_parts_1d(db: AsyncSession) -> Progress:
@@ -3086,8 +3197,10 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_zone_presence,
     ),
     WatchItem(
-        key="c2_open_fill_4h", status="open", started="27.09", onem=1,
+        key="c2_open_fill_4h", status="done", started="27.09", onem=1,
         title="4H'te C2 açıkken dolum olsun mu?",
+        result="(29.11) KAPANDI, kullanıcı onayı (H2): 4H C2 kapanışını beklemeye devam — 32 çiftte C2 açıkken dolum "
+               "TP 4 / SL 19, −0.30 R/setup; bugünkü kural −0.06 (fark −0.24, eşik +0.15). Motor değişmedi.",
         trigger="30 çift: C2 açıkken CISD onaylı dolum (A) bugünkü kuralı (B) +0.15 R/setup "
                 "geçerse 4H require_c2_closed=False önerilir",
         measure="python scripts/c2_open_fill_stat.py · setup_journal.pre_c2",
@@ -3135,8 +3248,11 @@ ITEMS: list[WatchItem] = [
                                         "B3, 03.10 hipotezi tersine döndü; 200'e uzatıldı (kullanıcı)"),
     ),
     WatchItem(
-        key="bias_outcome_1d", status="open", started="03.10", onem=0, pinned=True, pin_order=0,
+        key="bias_outcome_1d", status="done", started="03.10", onem=0, pinned=True, pin_order=0,
         title="1D bias kazananı seçiyor mu? — 1D",
+        result="(29.11) KAPANDI, kullanıcı onayı: değişiklik yok, 1D'de bias doğru çalışıyor — 833 çözülmüş, TP önce hizalı %55 / "
+               "NEUTRAL %42 / ters %33 (hizalı − ters +21 puan, p < 0.001, yarılar +27 / +16, kripto ve FX aynı yön); ters NEUTRAL'dan "
+               "da 9 puan kötü → htf +2 ve hard filtre kalır. Dolum bazlı rapor B3 (yarılar zıt), karar TP önce ölçüsüyle.",
         trigger="temiz 1D setupta (bütün veri) bias hizalı ve ters her biri 50 çözülmüş: 4H ile aynı kural — B1 ters − "
                 "hizalı ≥ +0.15 R/setup + WR ≥ 0 + iki yarı → tek replay · B2 ters − NEUTRAL ≤ −0.15 + iki yarı → filtre "
                 "kalır · B3 → kullanıcıya sor · C1 yalnız-ict karşı-olgusu",
@@ -3147,8 +3263,11 @@ ITEMS: list[WatchItem] = [
                                         "donmuş, koşan SL) — örneklem baştan birikiyor"),
     ),
     WatchItem(
-        key="bias_neutral", status="open", started="28.10", onem=0, pinned=True, pin_order=0,  # bias en onemli konu
+        key="bias_neutral", status="done", started="28.10", onem=0, pinned=True, pin_order=0,  # bias en onemli konu
         title="1D bias NEUTRAL'ı azaltmak — çatışmada taze yapısal yön",
+        result="(29.11) KAPANDI (K2), kullanıcı onayı: bias kuralı aynı — çatışmada NEUTRAL doğru. Karşı-olgu bugünkü skor "
+               "tablosuyla (28.10–29.11 sabit eşik 7 + eski tavan kullanıyordu, düzeltildi): 4H eklenen 66 %56 TP önce / düşen "
+               "29 %72, −0.42 R/setup, iki yarıda eksi; 1D eklenen 4 / düşen 20 (15 TP / 5 SL), −1.21; yalnız 4H kripto fark yok.",
         trigger="levels_at ≥ 29.10 4H'te varyantın eklediği 40 ve düşürdüğü 15 çözülmüş (TP önce mi): K1 eklenen dolum "
                 "R/işlem > 0 + (eklenen − düşen) ≥ +0.15 R/setup + iki yarı + 1D'de ≤ −0.15 değil → tek replay (4H + 1D), "
                 "karar kullanıcıya · K2 fark ≤ −0.15 ya da eklenen dolum ≤ 0 → kural aynı · K3 → kullanıcıya sor",
@@ -3209,6 +3328,17 @@ ITEMS: list[WatchItem] = [
                "yarılar +0.09 / +0.14); TP önce mi ölçüsünde fitilli daha iyi (%52 / %48). İşaret yalnız 1D'de (n 36) → puan "
                "sorusu 'Skor tablosu yeni adaylar — 1D' (c1_tp_wick). H1 (aynı renk) 21.10'da kapanmıştı.",
         progress_fn=_p_c1_shape,
+    ),
+    WatchItem(
+        key="c1_weak", status="open", started="29.11", onem=1,
+        title="4H C1 gövde filtresi (c1_weak): elenen setuplar kapıları geçenlerden daha sık TP önce mi?",
+        trigger="iki tarafta 60 çözülmüş (TP önce + SL önce): c1_weak karar kümesi ≥ 5 puan yüksek + iki yarıda aynı yön + "
+                "tek yönlü p < 0.10 → tek replay (filtresiz gerçek sinyal kümesi: dolum, BE, aynı setup / küme kapıları) → "
+                "kullanıcıya, dolum bazlı farkı da söyle; fark < 5 puan → filtre kalır, madde kapanır; arada 100'e uzat",
+        measure="/izleme sayacı · /eliminated?tf=4h&market=crypto&gate=c1_weak · karar kümesi: purge ≥ 29.10, RR ≥ 2, "
+                "skor ≥ 6, bias ters değil, key level ya da güçlü CISD (crt_engine.C1_MIN_BODY_FRAC)",
+        md="4H C1 gövde filtresi (c1_weak): elenen setuplar kapıları geçenlerden daha sık TP önce mi? (29.11.2026)",
+        progress_fn=_p_c1_weak,
     ),
     WatchItem(
         key="cisd_mss", status="done", started="29.09", onem=1,
@@ -3554,8 +3684,10 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_fx4h_no_confirm,
     ),
     WatchItem(
-        key="d1_no_confirm", status="open", started="02.11", onem=2,
+        key="d1_no_confirm", status="done", started="02.11", onem=2,
         title="1D: key level da güçlü CISD de olmayan setup daha mı kötü? — 4H kripto teyit kapısı 1D'ye gelsin mi",
+        result="(29.11) KAPANDI, kullanıcı onayı: 1D'ye teyit kapısı yok — 'ikisi de yok' %72 TP önce (34 / 13), 'en az biri var' "
+               "%69 (52 / 23), fark +3 puan lehte (p 0.64). Motor değişmedi.",
         trigger="1D (levels_final), RR ≥ 2, −4 cezasız: 'ikisi de yok' (key_level_n = 0 ve cisd_disp < 1.0) ve 'en az biri var' "
                 "gruplarında 30'ar çözülmüş (TP önce mi). Kural: 'ikisi de yok' ≥ 5 puan kötü + iki yarıda aynı yön + tek yönlü "
                 "p < 0.10 → 1D'ye teyit kapısı önerisi kullanıcıya; aksi halde değişiklik yok. 1D'de haftada ~1 setup — aylar sürer",
@@ -3707,7 +3839,8 @@ ITEMS: list[WatchItem] = [
     WatchItem(
         key="retest_ifvg", status="open", started="03.10", onem=1,
         title="CISD retest sonrası IFVG — ikinci konfirme mi?",
-        trigger="A: strateji başına 30 kapıdan geçmiş (CISD RR ≥ 2) setupta retest sonrası IFVG oluşmuş — yalnız "
+        trigger="29.11 4H A KARAR (kullanıcı): CISD kalır — 97 setupta CISD +0.07, yalnız rfvg_near −0.11 R/setup. Kalan: "
+                "A: 1D'de 30 kapıdan geçmiş (CISD RR ≥ 2) setupta retest sonrası IFVG oluşmuş — yalnız "
                 "rfvg_near girişi CISD girişinden ≥ 0.15 R/setup iyiyse 'IFVG'yi bekle' kuralı kullanıcıya (replay "
                 "sonrası); B: CISD RR < 2 iken IFVG RR ≥ 2 olan 20 sonuçlanmış giriş — R/işlem işareti",
         measure="python scripts/retest_ifvg_stat.py [--strategy 4h|1d|1w]",
@@ -4231,6 +4364,16 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_be_1r,
     ),
     WatchItem(
+        key="reclaim_4h_plus1", status="open", started="29.11", onem=2,
+        title="4H güçlü C2 dönüşü +1 canlıda — eşiği geçirdiği setuplar dolunca kazanıyor mu?",
+        trigger="+1 ile eşiği geçip dolan 15 kapanan 4H işlem: R/işlem diğer 29.11 sonrası 4H işlemlerinden 0,3 R'den fazla "
+                "kötüyse → +1 geri alınır (tavan 10 kalır); değilse kalır. Journal'da 34 eklenen setupun 29'u dolmadan TP "
+                "(girişe medyan 2,2R uzak), dolan 5: 1 TP / 4 SL — bugünkü sinyallerle aynı %20",
+        measure="bu sayaç (signals × setup_journal.score_parts: reclaim = +1 ve raw − 1 < 6) · /skor-tablosu 4H \"C2 dönüşü\"",
+        md="4H skor tablosu: SMT 0 + güçlü C2 dönüşü +1, 4H/1D tavan 10 (29.11.2026, kullanıcı kararı)",
+        progress_fn=_p_reclaim_4h,
+    ),
+    WatchItem(
         key="sd_stop_width", status="done", started="03.11", onem=1, group="sd",
         result="(06.11) KULLANICI KARARIYLA KAPANDI, tetik dolmadan: ana stop 1,5 → 1,75 ATR + en yakın engel RR < 2 ise TP = 2R "
                "(EURJPY 15m SHORT 06.11 09:45 TSİ: stop tepeyi 0,55 pip geçti, sonra TP; hedef zaten süpürülmüş swing'di). O gün "
@@ -4244,6 +4387,15 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_sd_stop_width,
     ),
 ]
+
+# 29.11 (kullanici): S/D stratejisi komple kapatildi -- S/D izleme maddeleri olcum yapmaz. Acik olanlar karar verilmeden
+# kapanir, sayaclari (progress_fn) devreden cikar; tanimlar yukarida duruyor (geri acmak: bu donguyu sil).
+for _it in ITEMS:
+    if _it.group == "sd":
+        _it.progress_fn = None
+        if _it.status == "open":
+            _it.status = "done"
+            _it.result = "(29.11) S/D stratejisi kapatıldı (kullanıcı) — karar verilmeden kapandı, ölçüm durdu."
 
 
 # ---------------------------------------------------------------------------------------
@@ -4478,7 +4630,7 @@ async def build_watchlist(db: AsyncSession, show_done: bool = False, group: str 
     """
     action, open_items, passive, done_items = [], [], [], []
     for item in ITEMS:
-        if item.group != group:
+        if item.group != group or item.group == "sd":   # 29.11: S/D kapatildi -- grup hic hesaplanmaz
             continue
         prog: Optional[Progress] = None
         if item.status == "open" and item.progress_fn is not None:

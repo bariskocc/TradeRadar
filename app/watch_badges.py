@@ -34,7 +34,7 @@ async def refresh() -> None:
     try:
         from app.database import async_session
         from app.watchlist import build_watchlist
-        for group in ("crt", "sd"):
+        for group in ("crt",):   # 29.11: S/D kapatildi -- ("crt", "sd")
             async with async_session() as s:
                 data = await build_watchlist(s, group=group)
             set_from(group, data.get("counts") or {})

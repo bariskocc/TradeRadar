@@ -8,7 +8,7 @@
 {# Arayuz Turkce (22.10, kullanici istegi -- Skor Tablosu gibi; diger sayfalar Ingilizce).
    Tailwind yalniz sablonlari tarar: app/eliminated.py RESULT_META / VERDICT_META siniflari burada acik yazili ki derlensin.
    bg-accent-green/15 text-accent-green bg-accent-red/15 text-accent-red bg-accent-yellow/15 text-accent-yellow
-   bg-dark-600 text-gray-300 text-gray-400 text-gray-500 bg-accent-blue/15 text-accent-blue #}
+   bg-dark-600 text-gray-300 text-gray-400 text-gray-500 bg-accent-blue/15 text-accent-blue text-accent-yellow #}
 {% block body %}
 <div class="flex h-full">
 
@@ -24,14 +24,17 @@
             <!-- Okuma notu -->
             <div class="mb-5 p-4 rounded-xl border border-accent-blue/30 bg-accent-blue/5 text-[13px] text-gray-300 leading-relaxed">
                 <p class="font-semibold text-white mb-1">Nasıl okunur?</p>
-                <p>Tablodaki her satır bir filtre. <span class="text-green-400 font-semibold">TP</span> / <span class="text-red-400 font-semibold">SL</span>:
-                    o filtrenin elediği setup sonra girişe dönüp TP'ye mi, SL'ye mi gitti.</p>
-                <p class="mt-1"><span class="text-white font-semibold">R / Setup</span>: elenen setuplar alınsaydı setup başına ortalama sonuç
-                    (TP = +RR, SL = −1R). <span class="text-red-400">Eksi</span> → filtre zarardan korudu (iyi).
-                    <span class="text-green-400">Artı</span> → filtre kazancı kesti. Örnek: −0.32R = her biri riskin üçte biri kadar kaybettirirdi.</p>
-                <p class="mt-1 text-gray-500 text-[12px]">Hüküm: −{{ band }}R ve altı <span class="text-accent-green">Koruyor</span> ·
-                    +{{ band }}R ve üstü <span class="text-accent-red">Kazanç kesiyor</span> · arası Etkisiz ·
-                    TP+SL {{ min_resolved }}'dan azsa Az veri. Hesap düz TP/SL ile (kısmi kâr ve BE yok) — gerçek R değil;
+                <p>Tablodaki her satır bir filtre. <span class="text-green-400 font-semibold">TP önce</span> / <span class="text-red-400 font-semibold">SL önce</span>:
+                    o filtrenin elediği setupta fiyat önce TP'ye mi, SL'ye mi gitti — giriş dolmuş olsun olmasın (dolmadan TP'ye giden de TP).</p>
+                <p class="mt-1"><span class="text-white font-semibold">Karar dilimi (RR ≥ 2)</span>: yalnız işlem açılabilecek setuplar — RR kapısı birçok
+                    filtreden sonra çalıştığı için RR'si 2'nin altındaki setup zaten açılmazdı. Bu dilimdeki kazanma oranı
+                    <span class="text-white font-semibold">kapıları geçen setuplarla</span> (sinyale dönen, dolsun dolmasın) kıyaslanır:
+                    şu an {{ pct(baseline.wr) }} ({{ baseline.w }} TP önce / {{ baseline.l }} SL önce).</p>
+                <p class="mt-1 text-gray-500 text-[12px]">Hüküm: elenenler en az {{ '%.0f'|format(wr_band) }} puan daha az kazanıyor (p &lt; {{ p_max }}) →
+                    <span class="text-accent-green">Koruyor</span> · en az {{ '%.0f'|format(wr_band) }} puan daha çok → <span class="text-accent-red">Kazanç kesiyor</span> ·
+                    fark {{ '%.0f'|format(wr_band) }} puandan az → Ayırmıyor · fark var ama şansla ayrılamıyor → <span class="text-accent-yellow">Belirsiz</span> ·
+                    iki taraftan biri {{ min_resolved }} çözülmüşten az → Az veri · fiyat girişten önce TP'ye gittiği için elenenler → Tanım gereği.
+                    Seviyeler donmuş Journal seviyeleri, düz TP/SL; dolum bazlı R ikinci sırada (gri). Kıyas RR ve skoru eşlemez —
                     bir filtreyi değiştirme kararı ilgili izleme maddesinden verilir.</p>
             </div>
 
@@ -74,7 +77,7 @@
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">SONUÇ</label>
                         <select name="result" class="w-36 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
-                            {% for key, label in [('all', 'Hepsi'), ('tp', 'TP'), ('sl', 'SL'), ('tbe', 'TP (girişsiz)'), ('tracking', 'İzleniyor'), ('other', 'Diğer')] %}
+                            {% for key, label in [('all', 'Hepsi'), ('tpfirst', 'TP önce'), ('tp', 'TP (dolup)'), ('tbe', 'TP (girişsiz)'), ('sl', 'SL'), ('tracking', 'İzleniyor'), ('other', 'Diğer')] %}
                             <option value="{{ key }}" {% if result == key %}selected{% endif %}>{{ label }}</option>
                             {% endfor %}
                         </select>
@@ -97,14 +100,16 @@
                     <p class="text-[11px] text-gray-500 mt-1">{{ totals.tracking }} tanesi hâlâ izleniyor</p>
                 </div>
                 <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
-                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Sonrası: TP / SL</p>
-                    <p class="text-2xl font-bold mt-1"><span class="text-green-400">{{ totals.tp }}</span> <span class="text-gray-600">/</span> <span class="text-red-400">{{ totals.sl }}</span></p>
-                    <p class="text-[11px] text-gray-500 mt-1">kazanma {{ pct(totals.wr) }} · {{ totals.tbe }} tanesi girişsiz TP'ye gitti</p>
+                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Sonrası: TP önce / SL önce</p>
+                    <p class="text-2xl font-bold mt-1"><span class="text-green-400">{{ totals.tpf }}</span> <span class="text-gray-600">/</span> <span class="text-red-400">{{ totals.sl }}</span></p>
+                    <p class="text-[11px] text-gray-500 mt-1">kazanma {{ pct(totals.wr) }} · {{ totals.tbe }} tanesi dolmadan TP ·
+                        dolumlu {{ rper(totals.r_per) }}</p>
                 </div>
                 <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
-                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Hepsi alınsaydı</p>
-                    <p class="text-2xl font-bold mt-1 {% if totals.r > 0 %}text-green-400{% elif totals.r < 0 %}text-red-400{% else %}text-gray-400{% endif %}">{{ '%+.1f'|format(totals.r) }}R</p>
-                    <p class="text-[11px] text-gray-500 mt-1">setup başına {{ rper(totals.r_per) }} (düz TP/SL)</p>
+                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Karar dilimi (RR ≥ 2)</p>
+                    <p class="text-2xl font-bold text-white mt-1">{{ pct(totals.wr2) }}</p>
+                    <p class="text-[11px] text-gray-500 mt-1">elenenler {{ totals.w2 }} / {{ totals.l2 }} · kapıları geçenler
+                        <span class="text-white">{{ pct(baseline.wr) }}</span> ({{ baseline.w }} / {{ baseline.l }})</p>
                 </div>
                 <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
                     <p class="text-[11px] text-gray-500 uppercase tracking-wider">Gerçekten açılan sinyaller</p>
@@ -123,9 +128,10 @@
                         <tr>
                             <td class="px-4 py-2 text-sm text-white whitespace-nowrap">{{ s.name }}</td>
                             <td class="px-3 py-2 text-right text-sm text-gray-300 whitespace-nowrap">{{ s.n }} setup</td>
-                            <td class="px-3 py-2 text-right text-sm whitespace-nowrap"><span class="text-green-400">{{ s.tp }} TP</span> / <span class="text-red-400">{{ s.sl }} SL</span></td>
+                            <td class="px-3 py-2 text-right text-sm whitespace-nowrap"><span class="text-green-400">{{ s.tpf }} TP önce</span> / <span class="text-red-400">{{ s.sl }} SL önce</span></td>
                             <td class="px-3 py-2 text-right text-sm text-gray-300 whitespace-nowrap">kazanma {{ pct(s.wr) }}</td>
-                            <td class="px-4 py-2 text-right text-sm whitespace-nowrap">setup başına {{ rper(s.r_per) }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-300 whitespace-nowrap">RR ≥ 2: {{ pct(s.wr2) }} ({{ s.w2 }} / {{ s.l2 }})</td>
+                            <td class="px-4 py-2 text-right text-xs text-gray-500 whitespace-nowrap">dolumlu {{ rper(s.r_per) }}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -136,7 +142,8 @@
             <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden mb-5">
                 <div class="px-4 py-3 border-b border-dark-600">
                     <h3 class="text-xs font-semibold text-gray-500 uppercase tracking-wider">Hangi filtre eledi — fiyat sonra ne yaptı</h3>
-                    <p class="text-[11px] text-gray-500 mt-1">Filtre adına tıklayınca o filtrenin setupları, TP / SL sayısına tıklayınca yalnız onlar listelenir.</p>
+                    <p class="text-[11px] text-gray-500 mt-1">Filtre adına tıklayınca o filtrenin setupları, TP önce / SL önce sayısına tıklayınca yalnız onlar listelenir.
+                        FARK = karar dilimindeki kazanma − kapıları geçenlerinki ({{ pct(baseline.wr) }}); dolmadan silinen sinyal kendisi hariç kıyaslanır.</p>
                 </div>
                 <div class="overflow-x-auto">
                 <table class="w-full min-w-[1100px]">
@@ -144,18 +151,20 @@
                         <tr class="border-b border-dark-600 text-xs text-gray-500">
                             <th class="px-3 py-2 text-left font-semibold whitespace-nowrap">FİLTRE</th>
                             <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">ELENEN</th>
-                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">TP</th>
-                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">SL</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Fiyat önce TP'ye gitti (dolsun dolmasın)">TP ÖNCE</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">SL ÖNCE</th>
                             <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">KAZANMA</th>
-                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Fiyat girişe dönmeden TP'ye gitti">GİRİŞSİZ TP</th>
-                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="TP = +RR, SL = −1R; TP ya da SL'ye giden setup başına">R / SETUP</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Karar dilimi: RR ≥ 2 (RR kapısında bütün satırlar) — TP önce / SL önce">RR ≥ 2</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Karar dilimindeki kazanma">KAZANMA (RR ≥ 2)</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Karar dilimi kazanma − kapıları geçen setupların kazanması">FARK</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Dolum bazlı (ikincil): dolup TP = +RR, SL = −1R; dolmadan TP sayılmaz">DOLUMLU R</th>
                             <th class="px-3 py-2 text-left font-semibold whitespace-nowrap">HÜKÜM</th>
                             <th class="px-3 py-2 text-left font-semibold">NOT</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for grp in groups %}
-                        <tr class="{% if grp.cut %}bg-accent-red/10{% else %}bg-dark-700/40{% endif %}"><td colspan="9" class="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider {% if grp.cut %}text-accent-red{% else %}text-gray-400{% endif %}">{{ grp.name }}</td></tr>
+                        <tr class="{% if grp.cut %}bg-accent-red/10{% else %}bg-dark-700/40{% endif %}"><td colspan="11" class="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider {% if grp.cut %}text-accent-red{% else %}text-gray-400{% endif %}">{{ grp.name }}</td></tr>
                         {% for g in grp.gates %}
                         <tr class="border-t border-dark-700 hover:bg-dark-700/50 {% if gate == g.code %}bg-accent-blue/10{% endif %}">
                             <td class="px-3 py-2 text-sm whitespace-nowrap">
@@ -163,27 +172,31 @@
                                 {% if grp.cut %}<span class="ml-1 text-[10px] text-gray-500">{{ g.group }}</span>{% endif %}
                             </td>
                             <td class="px-3 py-2 text-right text-sm text-gray-300">{{ g.n }}</td>
-                            <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=tp#rows" class="{% if g.tp %}text-green-400 font-semibold{% else %}text-gray-600{% endif %} hover:underline">{{ g.tp }}</a></td>
+                            <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=tpfirst#rows" class="{% if g.tpf %}text-green-400 font-semibold{% else %}text-gray-600{% endif %} hover:underline" title="{{ g.tp }} dolup TP · {{ g.tbe }} dolmadan TP">{{ g.tpf }}</a></td>
                             <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=sl#rows" class="{% if g.sl %}text-red-400 font-semibold{% else %}text-gray-600{% endif %} hover:underline">{{ g.sl }}</a></td>
                             <td class="px-3 py-2 text-right text-sm text-gray-300">{{ pct(g.wr) }}</td>
-                            <td class="px-3 py-2 text-right text-sm text-gray-400">{{ g.tbe }}</td>
-                            <td class="px-3 py-2 text-right text-sm font-semibold">{{ rper(g.r_per) }}</td>
-                            <td class="px-3 py-2 text-sm font-semibold whitespace-nowrap {{ g.verdict_class }}">{{ g.verdict_label }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-300 whitespace-nowrap"><span class="text-green-400">{{ g.w2 }}</span> / <span class="text-red-400">{{ g.l2 }}</span></td>
+                            <td class="px-3 py-2 text-right text-sm font-semibold text-white">{{ pct(g.wr2) }}</td>
+                            <td class="px-3 py-2 text-right text-sm font-semibold whitespace-nowrap">{% if g.diff is none %}<span class="text-gray-600">—</span>{% else %}<span class="{% if g.diff > 0 %}text-red-400{% elif g.diff < 0 %}text-green-400{% else %}text-gray-400{% endif %}">{{ '%+.0f'|format(g.diff) }} puan</span>{% endif %}</td>
+                            <td class="px-3 py-2 text-right text-xs text-gray-500">{{ rper(g.r_per) }}</td>
+                            <td class="px-3 py-2 text-sm font-semibold whitespace-nowrap {{ g.verdict_class }}" title="{{ verdict_meta[g.verdict][2] }}">{{ g.verdict_label }}</td>
                             <td class="px-3 py-2 text-xs text-gray-400 min-w-[260px]">{{ g.note }}</td>
                         </tr>
                         {% endfor %}
                         {% else %}
-                        <tr><td colspan="9" class="px-3 py-8 text-center text-sm text-gray-600">Bu dönemde elenen setup yok</td></tr>
+                        <tr><td colspan="11" class="px-3 py-8 text-center text-sm text-gray-600">Bu dönemde elenen setup yok</td></tr>
                         {% endfor %}
                         {% if groups %}
                         <tr class="border-t-2 border-dark-600 bg-dark-700/40 font-semibold">
                             <td class="px-3 py-2 text-sm text-white">TOPLAM</td>
                             <td class="px-3 py-2 text-right text-sm text-white">{{ totals.n }}</td>
-                            <td class="px-3 py-2 text-right text-sm text-green-400">{{ totals.tp }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-green-400">{{ totals.tpf }}</td>
                             <td class="px-3 py-2 text-right text-sm text-red-400">{{ totals.sl }}</td>
                             <td class="px-3 py-2 text-right text-sm text-white">{{ pct(totals.wr) }}</td>
-                            <td class="px-3 py-2 text-right text-sm text-gray-300">{{ totals.tbe }}</td>
-                            <td class="px-3 py-2 text-right text-sm">{{ rper(totals.r_per) }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-300 whitespace-nowrap">{{ totals.w2 }} / {{ totals.l2 }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-white">{{ pct(totals.wr2) }}</td>
+                            <td></td>
+                            <td class="px-3 py-2 text-right text-xs">{{ rper(totals.r_per) }}</td>
                             <td colspan="2"></td>
                         </tr>
                         {% endif %}
@@ -196,7 +209,7 @@
             <details id="rows" class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden" {% if rows_open %}open{% endif %}>
                 <summary class="px-4 py-3 border-b border-dark-600 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none hover:bg-dark-700/40">
                     <h3 class="text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                        Setup listesi{% if gate != 'all' %} · {{ gate_labels[gate] }}{% endif %}{% if result != 'all' %} · {{ {'tp': 'TP', 'sl': 'SL', 'tbe': 'TP (girişsiz)', 'tracking': 'İzleniyor', 'other': 'Diğer'}[result] }}{% endif %}
+                        Setup listesi{% if gate != 'all' %} · {{ gate_labels[gate] }}{% endif %}{% if result != 'all' %} · {{ {'tpfirst': 'TP önce', 'tp': 'TP (dolup)', 'sl': 'SL', 'tbe': 'TP (girişsiz)', 'tracking': 'İzleniyor', 'other': 'Diğer'}[result] }}{% endif %}
                     </h3>
                     <span class="text-xs text-gray-500">{{ total }} setup{% if total_pages > 1 %} · sayfa {{ page }}/{{ total_pages }}{% endif %}
                         {% if gate != 'all' or result != 'all' %}· <a href="/eliminated?{{ base_qs }}#rows" class="text-accent-blue hover:underline">hepsini göster</a>{% endif %}
@@ -218,7 +231,7 @@
                             <th class="px-2 py-2 text-right font-semibold whitespace-nowrap">GİRİŞ / SL / TP</th>
                             <th class="px-2 py-2 text-center font-semibold whitespace-nowrap">RR</th>
                             <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">SONUÇ</th>
-                            <th class="px-2 py-2 text-right font-semibold whitespace-nowrap">R</th>
+                            <th class="px-2 py-2 text-right font-semibold whitespace-nowrap" title="Dolum bazlı: dolup TP = +RR, SL = −1R">R</th>
                             <th class="px-2 py-2 text-right font-semibold whitespace-nowrap" title="TP/SL: dolumdan sonuca; girişsiz TP: seviyelerden TP'ye">SÜRE</th>
                         </tr>
                     </thead>
@@ -263,7 +276,7 @@
 
             <p class="mt-4 text-[11px] text-gray-500 leading-relaxed">
                 Kaynak: Setup Journal — aktif sinyale dönüşmeyen her setup (dolmadan silinen sinyaller dahil). Seviyeler setup ilk görüldüğünde
-                dondurulur; sonuç düz TP/SL. 03.10 öncesi 1D/1W ve 27.09 öncesi 4H kayıtlarının çoğu C2 açıkken donmuş (SL yönüne yanlı).
+                dondurulur; sonuç düz TP/SL, hüküm "TP önce mi SL önce mi" (24.10 kuralı; sayfada 29.11'den beri). 03.10 öncesi 1D/1W ve 27.09 öncesi 4H kayıtlarının çoğu C2 açıkken donmuş (SL yönüne yanlı).
                 "Gerçekten açılan sinyaller" kapanış zamanına göre, gerçek R ile sayılır.
             </p>
         </div>

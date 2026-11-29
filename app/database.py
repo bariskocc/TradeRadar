@@ -135,6 +135,41 @@ async def _relax_paper_entry_price(conn) -> None:
         await conn.exec_driver_sql(ddl)
 
 
+async def _signals_autoincrement(conn) -> None:
+    """signals tablosunu AUTOINCREMENT'e cevir (29.11).
+
+    Duz `INTEGER PRIMARY KEY` tablosunda SQLite yeni satira max(id)+1 verir: en son kaydedilen sinyal silinince
+    (dolmadan silinen bekleyen sinyal -- gunde birkac kez) numarasi bir sonraki sinyale gecer. Log/Telegram/
+    kullanicinin "#258" atiflari baska sinyale kayiyordu. AUTOINCREMENT `sqlite_sequence`'te en buyuk numarayi
+    tutar, silinen numara bir daha verilmez. Tablo kendi CREATE cumlesinden yeniden kurulur (veri + indeks aynen);
+    zaten AUTOINCREMENT ise ya da sema beklenmedikse dokunmaz. Sayac donusum anindaki max(id)'den baslar --
+    daha once silinmis daha buyuk numaralar bilinemez.
+    """
+    if "sqlite" not in (DATABASE_URL or ""):
+        return
+    create_sql = (await conn.exec_driver_sql(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='signals'")).scalar()
+    if not create_sql or "AUTOINCREMENT" in create_sql.upper():
+        return
+    import re
+    new_sql, n_pk = re.subn(r",\s*PRIMARY KEY \(id\)", "", create_sql, count=1)
+    new_sql, n_id = re.subn(r"\bid INTEGER NOT NULL,", "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,", new_sql, count=1)
+    if n_pk != 1 or n_id != 1:
+        return                                         # beklenmeyen sema: dokunma
+    new_sql = new_sql.replace("CREATE TABLE signals", "CREATE TABLE signals__new", 1)
+    cols = [r[1] for r in (await conn.exec_driver_sql("PRAGMA table_info(signals)")).fetchall()]
+    col_list = ", ".join(f'"{c}"' for c in cols)
+    indexes = [r[0] for r in (await conn.exec_driver_sql(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='signals' "
+        "AND sql IS NOT NULL")).fetchall()]
+    await conn.exec_driver_sql(new_sql)
+    await conn.exec_driver_sql(f"INSERT INTO signals__new ({col_list}) SELECT {col_list} FROM signals")
+    await conn.exec_driver_sql("DROP TABLE signals")
+    await conn.exec_driver_sql("ALTER TABLE signals__new RENAME TO signals")
+    for ddl in indexes:
+        await conn.exec_driver_sql(ddl)
+
+
 async def _apply_column_migrations(conn) -> None:
     for table, columns in _MIGRATIONS.items():
         res = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
@@ -158,6 +193,7 @@ async def init_db():
     async with engine.begin() as conn:
         await _backfill_closed_at(conn)
         await _relax_paper_entry_price(conn)
+        await _signals_autoincrement(conn)
 
 
 async def get_db():

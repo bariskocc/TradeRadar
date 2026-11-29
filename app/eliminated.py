@@ -8,6 +8,12 @@ bu verileri okumak cok zor").
 Kapsam: `outcome != 'signal'` (sinyale donusen satirin izlemesi durur; waiting'e ulasip dolmadan silinen setup
 izlemeye geri doner -> burada "Signal deleted before fill"). Sonuc DUZ TP/SL: Journal seviyeleri ilk goruldugu
 haliyle donar, kismi kar + BE yok. Motor kararina dokunmaz; yalniz okur.
+
+HUKUM (29.11, kullanici kurali 24.10 "TP once mi SL once mi"): sonuc = TP once (win + tp_before_entry) / SL once (loss),
+giris dolumu fark etmez; dolum bazli R ikinci sirada. Karar dilimi RR >= 2 (islem acilabilir setup -- RR kapisi bircok
+filtreden SONRA calistigi icin RR < 2 satirlar zaten acilmazdi; 1D same_setup "+12.8R" boyle sahteydi). Kiyas: ayni
+filtrelerde BUTUN kapilari gecmis setuplar (sinyal -- dolsun dolmasin -- + market_off), sinyalde golge k=1
+(`score_outcome.outcome_of`). Kural Skor Tablosu'yla ayni: WR farki >= 5 puan + tek yonlu iki oran p < 0.10.
 """
 from __future__ import annotations
 
@@ -19,12 +25,18 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import SetupJournal, Signal
+from app.score_outcome import P_MAX, WR_BAND, outcome_of, wr_test
 from app.setup_journal import PRE_SETUP_STAGES, STAGES
 
 PAGE_SIZE = 50
 DAYS_CHOICES = (7, 30, 90, 0)          # 0 = tum zamanlar
-MIN_RESOLVED = 10                      # hukum icin en az cozulmus (TP+SL) setup
-VERDICT_BAND = 0.15                    # R/setup bandi -- IZLEME karar kurallariyla ayni olcek
+MIN_RESOLVED = 10                      # hukum icin en az cozulmus (TP once + SL once) setup -- karar diliminde, iki tarafta
+MIN_RR = 2.0                           # karar dilimi: islem acilabilir setup (_min_rr_for_market)
+TP_FIRST = ("win", "tp_before_entry")  # 24.10 kullanici kurali: TP once = dolsun dolmasin
+# Fiyat giristen once TP'ye gittigi icin elenen filtreler: "TP once" tanim geregi -> hukum yok.
+TP_BY_DEFINITION = frozenset({"target_taken", "past_tp", "near_tp"})
+# Butun kapilari gecmis setuplar (kiyas kumesi); bu asamalardaki filtre kendisi haric kiyaslanir.
+BASE_STAGES = ("waiting", "week_close", "market_off")
 
 # Sayfada gosterilen filtre adi + NOT sutunu (22.10, kullanici: "tablo Turkce olsun, not alani olsun").
 # (kod, ad, not) -- not: filtrenin ne yaptigi, tek cumle.
@@ -53,6 +65,7 @@ _GATES = [
     ("stale", "Retest çok eski", "Giriş, emir açılmadan çok önce test edilmişti (bayat emir)"),
     ("week_gap", "CISD hafta kapanışından önce", "Seanslı sembolde CISD hafta sonundan önceydi, Pazartesi diriltilmedi"),
     ("cluster_limit", "Kripto küme limiti", "Aynı yönde çok sayıda kripto işlemi vardı"),
+    ("liq_broken", "Likidite beklerken CRT bozuldu", "Likidite kapısındaki setupta C2'den sonra bir HTF mumu C2 ucunun (süpürmenin) ötesinde kapandı — setup bitti (29.11, ARB #258)"),
     ("liq_unswept", "Yakın asıl likidite alınmadı", "C2 ucunun hemen ötesindeki (≤ 0.1 ATR) alınmamış swing / eşit dip-tepe süpürülmeden giriş yok (28.10); süpürülmediyse elendi"),
     ("no_confirm", "Teyit yok", "Key level teması da güçlü CISD de yok — skor yalnız C2 rengi, bias, fitil, IFVG'den (4H kripto, 02.11)"),
     ("same_setup", "Aynı setup başka coinde", "Aynı C1/C2 mumundan aynı yönde başka kripto sembolde sinyal vardı (28.10)"),
@@ -88,6 +101,7 @@ RESULT_META = {   # outcome -> (etiket, renk sinifi)
     None: ("Seviye yok", "bg-dark-600 text-gray-500"),
 }
 RESULT_FILTERS = {  # ?result= -> outcome kumesi
+    "tpfirst": TP_FIRST,
     "tp": ("win",),
     "sl": ("loss",),
     "tbe": ("tp_before_entry",),
@@ -96,10 +110,12 @@ RESULT_FILTERS = {  # ?result= -> outcome kumesi
 }
 
 VERDICT_META = {
-    "protect": ("Koruyor", "text-accent-green", "elenenler zararda — filtre kaybı önledi"),
-    "cut": ("Kazanç kesiyor", "text-accent-red", "elenenler kârda — filtre kazancı engelledi"),
-    "neutral": ("Etkisiz", "text-gray-400", "elenenler başa baş"),
-    "few": ("Az veri", "text-gray-500", f"TP ya da SL'ye giden setup {MIN_RESOLVED}'dan az"),
+    "protect": ("Koruyor", "text-accent-green", "elenenler kapıları geçenlerden daha az TP önce görüyor — filtre kaybı önlüyor"),
+    "cut": ("Kazanç kesiyor", "text-accent-red", "elenenler kapıları geçenlerden daha sık TP önce görüyor"),
+    "neutral": ("Ayırmıyor", "text-gray-400", f"elenenlerle kapıları geçenler arasında fark {WR_BAND:.0f} puandan az"),
+    "unclear": ("Belirsiz", "text-accent-yellow", f"fark {WR_BAND:.0f} puanı geçiyor ama şansla ayrılamıyor (p ≥ {P_MAX})"),
+    "few": ("Az veri", "text-gray-500", f"karar diliminde (RR ≥ 2) çözülmüş setup {MIN_RESOLVED}'dan az"),
+    "na": ("Tanım gereği", "text-gray-500", "fiyat girişten önce TP'ye gittiği için elendi — TP önce ölçüsü anlamsız"),
 }
 
 
@@ -109,17 +125,26 @@ def _gate_group(code: str) -> str:
     return GROUP_POST if code in _POST_STAGES else GROUP_GATE
 
 
-def verdict(tp: int, sl: int, r: float) -> str:
-    """Filtrenin hukmu: elenenler cozuldugunde R/setup. Negatif = filtre kaybi onlemis."""
-    n = tp + sl
-    if n < MIN_RESOLVED:
+def _st(w: int, l: int) -> dict:
+    res = w + l
+    return {"res": res, "w": w, "l": l, "wr": (w / res * 100) if res else None}
+
+
+def verdict(w: int, l: int, bw: int, bl: int, code: str = "") -> str:
+    """Filtrenin hukmu (29.11): karar dilimindeki (RR >= 2) elenenlerin TP once orani (w / (w + l)) kapilari gecmis
+    setuplarinkine (bw / (bw + bl)) gore. Dusukse filtre koruyor, yuksekse kazanc kesiyor."""
+    if code in TP_BY_DEFINITION:
+        return "na"
+    if w + l < MIN_RESOLVED or bw + bl < MIN_RESOLVED:
         return "few"
-    per = r / n
-    if per <= -VERDICT_BAND:
-        return "protect"
-    if per >= VERDICT_BAND:
+    d, p_hi, p_lo = wr_test(_st(w, l), _st(bw, bl))
+    if d >= WR_BAND and p_hi < P_MAX:
         return "cut"
-    return "neutral"
+    if d <= -WR_BAND and p_lo < P_MAX:
+        return "protect"
+    if abs(d) < WR_BAND:
+        return "neutral"
+    return "unclear"
 
 
 def _js(v) -> dict:
@@ -198,9 +223,9 @@ def row_hours(row: SetupJournal) -> Optional[float]:
     return round((row.outcome_at - start).total_seconds() / 3600, 1)
 
 
-def _base_filters(tf: str, market: str, days: int, symbol: str) -> list:
+def _base_filters(tf: str, market: str, days: int, symbol: str, eliminated: bool = True) -> list:
     t = SetupJournal
-    flt = [or_(t.outcome.is_(None), t.outcome != "signal")]
+    flt = [or_(t.outcome.is_(None), t.outcome != "signal")] if eliminated else []
     if tf != "all":
         flt.append(t.strategy == tf)
     else:
@@ -249,6 +274,28 @@ async def _signal_reference(db: AsyncSession, tf: str, market: str, days: int) -
             "wr": round(w / (w + l) * 100, 1) if w + l else None}
 
 
+async def _baseline(db: AsyncSession, tf: str, market: str, days: int, symbol: str) -> list[tuple[str, str]]:
+    """Kiyas kumesi (29.11): ayni filtrelerde BUTUN kapilari gecmis setuplar -- sinyale donusen (dolsun dolmasin,
+    dolmadan silinen `waiting` dahil) + `market_off`. Karar dilimi RR >= 2. Doner: [(best_stage, sonuc)];
+    sinyalde sonuc golge k=1'den (`outcome_of`)."""
+    t = SetupJournal
+    flt = _base_filters(tf, market, days, symbol, eliminated=False)
+    flt.append(or_(t.outcome == "signal", t.best_stage.in_(BASE_STAGES)))
+    rows = (await db.execute(select(t.best_stage, t.outcome, t.shadow, t.entries, t.rr).where(*flt))).all()
+    out = []
+    for st, o, sh, ent, rr in rows:
+        o2, rr2 = outcome_of({"outcome": o, "shadow": sh, "entries": ent, "rr": rr})
+        if (rr2 or 0.0) >= MIN_RR:
+            out.append((st, o2))
+    return out
+
+
+def _base_counts(items: list[tuple[str, str]], skip: str = "") -> tuple[int, int]:
+    w = sum(1 for st, o in items if st != skip and o in TP_FIRST)
+    l_ = sum(1 for st, o in items if st != skip and o == "loss")
+    return w, l_
+
+
 async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "all", days: int = 30,
                            gate: str = "all", result: str = "all", symbol: str = "", page: int = 1) -> dict:
     tf = tf if tf in ("all", "4h", "1d", "1h") else "all"   # 22.11: 1W kapatildi
@@ -262,6 +309,8 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
 
     # 1) Filtre tablosu: SQL'de gruplanir (tum zamanlar ~11k satir).
     win_r = func.sum(case((t.outcome == "win", t.rr), else_=0.0))
+    # Karar dilimi: RR >= 2 -- RR kapisinin kendisinde (low_rr) RR elemenin nedeni, dilim butun satirlar.
+    in_slice = or_(t.best_stage == "low_rr", t.rr >= MIN_RR)
 
     def _n(cond):
         return func.sum(case((cond, 1), else_=0))
@@ -270,27 +319,36 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
         t.best_stage, func.count(t.id), _n(t.outcome == "win"), _n(t.outcome == "loss"),
         _n(t.outcome == "tp_before_entry"), _n(t.outcome.in_(("pending", "filled"))),
         _n(or_(t.outcome.is_(None), t.outcome.in_(("no_touch", "open", "ambiguous")))), win_r,
+        _n(and_(in_slice, t.outcome.in_(TP_FIRST))), _n(and_(in_slice, t.outcome == "loss")),
     ).where(*base).group_by(t.best_stage))).all()
     per = {g[0]: g for g in grouped}
+    base_items = await _baseline(db, tf, market, days, symbol)
+    bw_all, bl_all = _base_counts(base_items)
     gates = []
     for code, _label in STAGES:
         g = per.get(code)
         if not g:
             continue
-        _, n, tp, sl, tbe, trk, other, wr_sum = g
-        tp, sl = int(tp or 0), int(sl or 0)
+        _, n, tp, sl, tbe, trk, other, wr_sum, w2, l2 = g
+        tp, sl, tbe, w2, l2 = int(tp or 0), int(sl or 0), int(tbe or 0), int(w2 or 0), int(l2 or 0)
+        tpf = tp + tbe
         r = float(wr_sum or 0.0) - sl
-        v = verdict(tp, sl, r)
+        bw, bl = _base_counts(base_items, skip=code) if code in BASE_STAGES else (bw_all, bl_all)
+        v = verdict(w2, l2, bw, bl, code)
+        wr2 = round(w2 / (w2 + l2) * 100, 1) if w2 + l2 else None
+        bwr = (bw / (bw + bl) * 100) if bw + bl else None
         gates.append({
             "code": code, "label": GATE_LABELS.get(code, code), "note": GATE_NOTES.get(code, ""), "group": _gate_group(code),
-            "n": int(n), "tp": tp, "sl": sl, "tbe": int(tbe or 0), "tracking": int(trk or 0), "other": int(other or 0),
-            "wr": round(tp / (tp + sl) * 100, 1) if tp + sl else None,
+            "n": int(n), "tpf": tpf, "tp": tp, "sl": sl, "tbe": tbe, "tracking": int(trk or 0), "other": int(other or 0),
+            "wr": round(tpf / (tpf + sl) * 100, 1) if tpf + sl else None,
+            "w2": w2, "l2": l2, "wr2": wr2,
+            "diff": round(wr2 - bwr, 1) if wr2 is not None and bwr is not None and code not in TP_BY_DEFINITION else None,
+            # dolum bazli (ikincil): TP = +RR (dolup TP), SL = -1R; girissiz TP sayilmaz
             "r": round(r, 1), "r_per": round(r / (tp + sl), 2) if tp + sl else None,
             "verdict": v, "verdict_label": VERDICT_META[v][0], "verdict_class": VERDICT_META[v][1],
         })
-    # 22.10 (kullanici): "Cutting winners" en ustte kendi bolumunde; kalan gruplarda hukum sirasi
-    # (koruyan, etkisiz, az veri), esitlikte motor sirasi.
-    order = {"protect": 0, "neutral": 1, "few": 2}
+    # 22.10 (kullanici): "Cutting winners" en ustte kendi bolumunde; kalan gruplarda hukum sirasi, esitlikte motor sirasi.
+    order = {"protect": 0, "unclear": 1, "neutral": 2, "few": 3, "na": 4}
     groups = []
     cut = [g for g in gates if g["verdict"] == "cut"]
     if cut:
@@ -301,26 +359,27 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
         if rows_:
             groups.append({"name": name, "cut": False, "gates": rows_})
 
-    tp = sum(g["tp"] for g in gates)
-    sl = sum(g["sl"] for g in gates)
-    r = sum(g["r"] for g in gates)
-    totals = {
-        "n": sum(g["n"] for g in gates), "tp": tp, "sl": sl,
-        "tbe": sum(g["tbe"] for g in gates), "tracking": sum(g["tracking"] for g in gates),
-        "other": sum(g["other"] for g in gates),
-        "wr": round(tp / (tp + sl) * 100, 1) if tp + sl else None,
-        "r": round(r, 1), "r_per": round(r / (tp + sl), 2) if tp + sl else None,
-    }
+    def _sum(rows_, k):
+        return sum(g[k] for g in rows_)
+
+    def _agg(rows_) -> dict:
+        tpf, sl_, tp_ = _sum(rows_, "tpf"), _sum(rows_, "sl"), _sum(rows_, "tp")
+        w2, l2 = _sum(rows_, "w2"), _sum(rows_, "l2")
+        r_ = _sum(rows_, "r")
+        return {"n": _sum(rows_, "n"), "tpf": tpf, "tp": tp_, "sl": sl_, "tbe": _sum(rows_, "tbe"),
+                "tracking": _sum(rows_, "tracking"), "other": _sum(rows_, "other"),
+                "wr": round(tpf / (tpf + sl_) * 100, 1) if tpf + sl_ else None,
+                "w2": w2, "l2": l2, "wr2": round(w2 / (w2 + l2) * 100, 1) if w2 + l2 else None,
+                "r": round(r_, 1), "r_per": round(r_ / (tp_ + sl_), 2) if tp_ + sl_ else None}
+
+    totals = _agg(gates)
     # CRT sayilan / sayilmayan ayri satir: "en bastaki" filtreler toplamin cogunu olusturuyor.
     split = []
     for name, cond in (("Motorun CRT saydığı setuplar", lambda g: g["group"] != GROUP_PRE),
                        ("CRT tespitinde elenen adaylar", lambda g: g["group"] == GROUP_PRE)):
-        rows_ = [g for g in gates if cond(g)]
-        s_tp, s_sl = sum(g["tp"] for g in rows_), sum(g["sl"] for g in rows_)
-        s_r = sum(g["r"] for g in rows_)
-        split.append({"name": name, "n": sum(g["n"] for g in rows_), "tp": s_tp, "sl": s_sl,
-                      "wr": round(s_tp / (s_tp + s_sl) * 100, 1) if s_tp + s_sl else None,
-                      "r_per": round(s_r / (s_tp + s_sl), 2) if s_tp + s_sl else None})
+        split.append({"name": name, **_agg([g for g in gates if cond(g)])})
+    baseline = {"w": bw_all, "l": bl_all, "res": bw_all + bl_all,
+                "wr": round(bw_all / (bw_all + bl_all) * 100, 1) if bw_all + bl_all else None}
 
     # 2) Setup listesi
     flt = list(base)
@@ -350,8 +409,8 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
     return {
         "tf": tf, "market": market, "days": days, "gate": gate, "result": result, "symbol": symbol,
         "rows": rows, "rows_open": gate != "all" or result != "all" or page > 1, "page": page, "total": total, "total_pages": total_pages,
-        "groups": groups, "totals": totals, "split": split,
+        "groups": groups, "totals": totals, "split": split, "baseline": baseline,
         "reference": await _signal_reference(db, tf, market, days),
         "gate_labels": GATE_LABELS, "days_choices": DAYS_CHOICES,
-        "verdict_meta": VERDICT_META, "min_resolved": MIN_RESOLVED, "band": VERDICT_BAND,
+        "verdict_meta": VERDICT_META, "min_resolved": MIN_RESOLVED, "wr_band": WR_BAND, "p_max": P_MAX,
     }

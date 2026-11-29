@@ -130,18 +130,19 @@ def _visible_signal(s) -> bool:
 
 def _parse_tf(raw: str | None) -> str:
     v = (raw or "").strip().lower()
-    if v in ("1d", "1h", "sd", "sd1h", "sd15m"):
+    if v in ("1d", "1h"):   # 29.11: S/D kapatildi -- ("sd", "sd1h", "sd15m") artik kabul edilmez
         return v
     return "4h"
 
 
 def _tf_label(tf: str) -> str:
-    if tf == "sd":
-        return "Supply/Demand 4H"
-    if tf == "sd1h":
-        return "Supply/Demand 1H"
-    if tf == "sd15m":
-        return "Supply/Demand 15m"
+    # 29.11: S/D kapatildi
+    # if tf == "sd":
+    #     return "Supply/Demand 4H"
+    # if tf == "sd1h":
+    #     return "Supply/Demand 1H"
+    # if tf == "sd15m":
+    #     return "Supply/Demand 15m"
     if tf == "1d":
         return "1D-1H"
     if tf == "1h":
@@ -182,6 +183,7 @@ RADAR_STATE_META = {
     "cluster_limit":  {"label": "Same-direction cluster limit", "color": "orange", "rank": 6},
     "same_setup":     {"label": "Same setup on another coin",  "color": "orange", "rank": 6},
     "liq_unswept":    {"label": "Nearby liquidity not swept",  "color": "yellow", "rank": 4},
+    "liq_broken":     {"label": "CRT broken (close beyond C2)", "color": "gray",  "rank": 4},
     "has_open":       {"label": "Open signal exists",         "color": "purple", "rank": 7},
     "corr_open":      {"label": "Correlated pair open",       "color": "purple", "rank": 8},
     "duplicate":      {"label": "Setup already saved",        "color": "purple", "rank": 9},
@@ -200,15 +202,16 @@ RADAR_STATE_META = {
     "sweep_small":    {"label": "CRT rejected: sweep too small",   "color": "dim", "rank": 11},
     "no_setup":       {"label": "No setup",                   "color": "dim",    "rank": 11},
     "no_data":        {"label": "Insufficient data",          "color": "dim",    "rank": 12},
-    # Supply / Demand sekmesi (03.11, olcum modu -- app/sd_scanner.py).
-    "sd_ready":       {"label": "Zone ready (all gates)",     "color": "green",  "rank": 0},
-    "sd_low_rr":      {"label": "Low RR",                     "color": "yellow", "rank": 2},
-    "sd_long_base":   {"label": "Base > 3 candles (15m)",     "color": "yellow", "rank": 2},
-    "sd_low_score":   {"label": "Score < 4 (15m)",            "color": "yellow", "rank": 2},
-    "sd_no_target":   {"label": "No target",                  "color": "yellow", "rank": 3},
-    "sd_far":         {"label": "Too far from price (> 3R)",  "color": "yellow", "rank": 3},
-    "sd_bias":        {"label": "1D bias opposite",           "color": "orange", "rank": 5},
-    "sd_dead":        {"label": "Zone dead",                  "color": "dim",    "rank": 11},
+    # 29.11: S/D kapatildi
+    # # Supply / Demand sekmesi (03.11, olcum modu -- app/sd_scanner.py).
+    # "sd_ready":       {"label": "Zone ready (all gates)",     "color": "green",  "rank": 0},
+    # "sd_low_rr":      {"label": "Low RR",                     "color": "yellow", "rank": 2},
+    # "sd_long_base":   {"label": "Base > 3 candles (15m)",     "color": "yellow", "rank": 2},
+    # "sd_low_score":   {"label": "Score < 4 (15m)",            "color": "yellow", "rank": 2},
+    # "sd_no_target":   {"label": "No target",                  "color": "yellow", "rank": 3},
+    # "sd_far":         {"label": "Too far from price (> 3R)",  "color": "yellow", "rank": 3},
+    # "sd_bias":        {"label": "1D bias opposite",           "color": "orange", "rank": 5},
+    # "sd_dead":        {"label": "Zone dead",                  "color": "dim",    "rank": 11},
 }
 
 
@@ -236,8 +239,9 @@ templates.env.globals["fmt_ui_symbol"] = _fmt_ui_symbol
 from app import watch_badges  # noqa: E402
 templates.env.globals["watch_badges"] = watch_badges.get
 # 22.11 (kullanici): S/D skoru CRT gibi "5/6" -- payda sd_engine.MAX_SCORE (22.11 duzeltmesinden beri 6)
-from app.sd_engine import MAX_SCORE as _SD_MAX_SCORE  # noqa: E402
-templates.env.globals["sd_score_max"] = _SD_MAX_SCORE
+# 29.11: S/D kapatildi
+# from app.sd_engine import MAX_SCORE as _SD_MAX_SCORE  # noqa: E402
+# templates.env.globals["sd_score_max"] = _SD_MAX_SCORE
 
 
 @app.middleware("http")
@@ -273,6 +277,20 @@ def _min_score_for(tf) -> int:
 
 
 templates.env.globals["min_score_for"] = _min_score_for
+
+
+def _score_max_for(tf, score=None) -> int:
+    """Skor paydasi (29.11: 4H / 1D tavan 10 SMT dahil, 1W 10; eski tavan 11). Eski kayit tavani asiyorsa (11) payda skorun
+    kendisi -- "11/10" yazmasin."""
+    from app.scanner import STRATEGY_CFG, MAX_QUALITY_SCORE
+    cap = int((STRATEGY_CFG.get(tf or "4h") or {}).get("max_score", MAX_QUALITY_SCORE))
+    try:
+        return max(cap, int(score)) if score is not None else cap
+    except (TypeError, ValueError):
+        return cap
+
+
+templates.env.globals["score_max_for"] = _score_max_for
 templates.env.globals["fmt_money"] = paper.fmt_money
 templates.env.globals["trade_session"] = trading_session
 
@@ -1400,21 +1418,22 @@ async def watchlist_page(request: Request, db: AsyncSession = Depends(get_db)):
     })
 
 
-@app.get("/sd-izleme", response_class=HTMLResponse)
-async def sd_watchlist_page(request: Request, db: AsyncSession = Depends(get_db)):
-    """S/D izleme (03.11, kullanici: "ayri sayfa, karismasin"): yalniz `group="sd"` maddeleri, ayni sablon."""
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse(url="/login", status_code=303)
-    data = await build_watchlist(db, show_done=request.query_params.get("done") == "1", group="sd")
-    watch_badges.set_from("sd", data["counts"])
-    return templates.TemplateResponse(request=request, name="watchlist.html", context={
-        "user": user,
-        "active_page": "sd_watchlist",
-        "page_path": "/sd-izleme", "page_title": "S/D İzleme",
-        "page_sub": "Supply / Demand ölçüm maddeleri — ölçüm modu, sinyal yok; karar bu sayfadan",
-        **data,
-    })
+# 29.11 (kullanici): S/D stratejisi komple kapatildi -- route yorumda, eski link Dashboard'a duser (asagi).
+# @app.get("/sd-izleme", response_class=HTMLResponse)
+# async def sd_watchlist_page(request: Request, db: AsyncSession = Depends(get_db)):
+    # """S/D izleme (03.11, kullanici: "ayri sayfa, karismasin"): yalniz `group="sd"` maddeleri, ayni sablon."""
+    # user = get_current_user(request)
+    # if not user:
+        # return RedirectResponse(url="/login", status_code=303)
+    # data = await build_watchlist(db, show_done=request.query_params.get("done") == "1", group="sd")
+    # watch_badges.set_from("sd", data["counts"])
+    # return templates.TemplateResponse(request=request, name="watchlist.html", context={
+        # "user": user,
+        # "active_page": "sd_watchlist",
+        # "page_path": "/sd-izleme", "page_title": "S/D İzleme",
+        # "page_sub": "Supply / Demand ölçüm maddeleri — ölçüm modu, sinyal yok; karar bu sayfadan",
+        # **data,
+    # })
 
 
 @app.get("/eliminated", response_class=HTMLResponse)
@@ -1499,41 +1518,88 @@ async def calendar_page(
     })
 
 
-@app.get("/sd-signals", response_class=HTMLResponse)
-async def sd_signals_page(
+@app.get("/pairs", response_class=HTMLResponse)
+async def pairs_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
     tf: str = Query(default="all"),
-    status: str = Query(default="all"),
     market: str = Query(default="all"),
-    direction: str = Query(default="all"),
-    date_from: str = Query(default=""),
-    date_to: str = Query(default=""),
-    page: int = Query(default=1),
-    result: str = Query(default="all"),
-    confirm: str = Query(default="all"),
+    days: str = Query(default="all"),
+    symbol: str = Query(default=""),
 ):
-    """S/D Signals (03.11, kullanici): olcum modundaki S/D bolgelerinden butun kapilari gecenler, Open Signals diliyle
-    (Waiting / Filled / Closed, anlik fiyat + canli R). Veri app/sd_signals.py (Setup Journal `sd_ready` satirlari).
-    Varsayilan bu hafta (Pazartesi TSI, kapilari gectigi an); `date_from=` bos gelirse tarih filtresi yok."""
+    """Parite bazinda ozet (29.11, kullanici). Hesap app/pair_summary.py; R / W-L-BE / win rate Dashboard kurali,
+    donem filtresi kapanis anina (`closed_at`). `symbol=` o paritenin kirilimlari + islem listesi."""
     user = get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
-    from app.sd_signals import build_sd_signals, week_start_tsi
-    if "date_from" not in request.query_params:
-        date_from = week_start_tsi()
-    data = await build_sd_signals(db, tf=tf, status=status, market=market, direction=direction,
-                                  date_from=date_from, date_to=date_to, page=page, result=result, confirm=confirm)
-    base_qs = urlencode({"tf": data["tf"], "market": data["market"], "direction": data["direction"],
-                         "result": data["result"], "confirm": data["confirm"],
-                         "date_from": data["date_from"], "date_to": data["date_to"]})
-    return templates.TemplateResponse(request=request, name="sd_signals.html", context={
-        "user": user,
-        "active_page": "sd_signals",
-        "base_qs": base_qs,
-        "week_start": week_start_tsi(),
-        **data,
+    from app import pair_summary as ps
+    tf = tf if tf in ("all", "4h", "1d") else "all"
+    market = market if market in ("all", "crypto", "fx") else "all"
+    days = days if days in ("all", "7", "30", "90") else "all"
+    conds = [_visible_tf()]
+    if tf != "all":
+        conds.append(_tf_filter(tf))
+    if market == "crypto":
+        conds.append(Signal.market_type == "crypto")
+    elif market == "fx":
+        conds.append(Signal.market_type != "crypto")
+    since = ps.period_start(days, datetime.now(timezone.utc))
+    closed_conds = [Signal.result.is_not(None), *conds]
+    if since is not None:
+        closed_conds.append(Signal.closed_at >= since)
+    closed = list((await db.execute(select(Signal).where(*closed_conds).order_by(Signal.closed_at))).scalars().all())
+    open_sigs = list((await db.execute(select(Signal).where(
+        Signal.status.in_(("active", "waiting_entry", "pending_cisd")), *conds,
+    ))).scalars().all())
+    data = ps.build_pairs(closed, open_sigs, _trade_outcome, _fmt_ui_symbol)
+    detail = None
+    if symbol:
+        detail = ps.build_detail([s for s in closed if s.symbol == symbol],
+                                 [s for s in open_sigs if s.symbol == symbol], _trade_outcome, trading_session)
+        detail["label"] = next((p["label"] for p in data["pairs"] if p["symbol"] == symbol), _fmt_ui_symbol(symbol))
+    qs = urlencode({"tf": tf, "market": market, "days": days})
+    return templates.TemplateResponse(request=request, name="pairs.html", context={
+        "user": user, "active_page": "pairs", "pairs": data["pairs"], "total": data["total"],
+        "tf": tf, "market": market, "days": days, "symbol": symbol, "detail": detail, "qs": qs,
     })
+
+
+# 29.11 (kullanici): S/D stratejisi komple kapatildi -- route yorumda, eski link Dashboard'a duser (asagi).
+# @app.get("/sd-signals", response_class=HTMLResponse)
+# async def sd_signals_page(
+    # request: Request,
+    # db: AsyncSession = Depends(get_db),
+    # tf: str = Query(default="all"),
+    # status: str = Query(default="all"),
+    # market: str = Query(default="all"),
+    # direction: str = Query(default="all"),
+    # date_from: str = Query(default=""),
+    # date_to: str = Query(default=""),
+    # page: int = Query(default=1),
+    # result: str = Query(default="all"),
+    # confirm: str = Query(default="all"),
+# ):
+    # """S/D Signals (03.11, kullanici): olcum modundaki S/D bolgelerinden butun kapilari gecenler, Open Signals diliyle
+    # (Waiting / Filled / Closed, anlik fiyat + canli R). Veri app/sd_signals.py (Setup Journal `sd_ready` satirlari).
+    # Varsayilan bu hafta (Pazartesi TSI, kapilari gectigi an); `date_from=` bos gelirse tarih filtresi yok."""
+    # user = get_current_user(request)
+    # if not user:
+        # return RedirectResponse(url="/login", status_code=303)
+    # from app.sd_signals import build_sd_signals, week_start_tsi
+    # if "date_from" not in request.query_params:
+        # date_from = week_start_tsi()
+    # data = await build_sd_signals(db, tf=tf, status=status, market=market, direction=direction,
+                                  # date_from=date_from, date_to=date_to, page=page, result=result, confirm=confirm)
+    # base_qs = urlencode({"tf": data["tf"], "market": data["market"], "direction": data["direction"],
+                         # "result": data["result"], "confirm": data["confirm"],
+                         # "date_from": data["date_from"], "date_to": data["date_to"]})
+    # return templates.TemplateResponse(request=request, name="sd_signals.html", context={
+        # "user": user,
+        # "active_page": "sd_signals",
+        # "base_qs": base_qs,
+        # "week_start": week_start_tsi(),
+        # **data,
+    # })
 
 
 @app.get("/potential-signals", response_class=HTMLResponse)
@@ -1617,7 +1683,7 @@ async def _journal_context(db: AsyncSession, tf: str, stage: str, symbol: str, d
     from app import setup_journal as journal
     from app.models import SetupJournal
 
-    tf = tf if tf in ("all", "4h", "1d", "1h", "sd", "sd1h", "sd15m") else "all"
+    tf = tf if tf in ("all", "4h", "1d", "1h") else "all"   # 29.11: S/D sekmeleri kapandi ("sd", "sd1h", "sd15m")
     stage = stage if stage in journal.STAGE_LABELS else "all"
     days = days if days in (1, 3, 7, 30, 90) else 7
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
@@ -1727,50 +1793,59 @@ async def _journal_context(db: AsyncSession, tf: str, stage: str, symbol: str, d
 
 
 @app.get("/sd", response_class=HTMLResponse)
-async def sd_hub_page(request: Request, db: AsyncSession = Depends(get_db)):
-    """S/D tek sayfa (03.11, kullanici): ?view=radar|journal|signals, ?tf=sd|sd1h|sd15m (signals: all). Ayni sablonlar,
-    `sd_hub=True` ile kendi basliklarini/CRT sekmelerini gizleyip `_sd_tabs.html`'i basar."""
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse(url="/login", status_code=303)
-    q = request.query_params
-    view = q.get("view") or "radar"
-    view = view if view in ("radar", "journal", "signals", "score") else "radar"
-    tf = q.get("tf") or "sd"
-    if view == "score":
-        # S/D Skor Tablosu (04.11, kullanici): app/sd_score_table.py, arayuz Turkce
-        from app.sd_score_table import build_sd_score_table
-        data = await build_sd_score_table(db, tf)
-        return templates.TemplateResponse(request=request, name="sd_score_table.html", context={
-            "user": user, "active_page": "sd", "sd_view": "score", **data,
-        })
-    if view == "signals":
-        tf = tf if tf in ("all", "sd", "sd1h", "sd15m") else "all"
-        from app.sd_signals import build_sd_signals, week_start_tsi
-        date_from = q.get("date_from") if "date_from" in q else week_start_tsi()
-        data = await build_sd_signals(db, tf=tf, status=q.get("status") or "all", market=q.get("market") or "all",
-                                      direction=q.get("direction") or "all", date_from=date_from or "",
-                                      date_to=q.get("date_to") or "", page=int(q.get("page") or 1),
-                                      result=q.get("result") or "all", confirm=q.get("confirm") or "all")
-        base_qs = urlencode({"tf": data["tf"], "market": data["market"], "direction": data["direction"],
-                             "result": data["result"], "confirm": data["confirm"],
-                             "date_from": data["date_from"], "date_to": data["date_to"]})
-        return templates.TemplateResponse(request=request, name="sd_signals.html", context={
-            "user": user, "active_page": "sd", "sd_hub": True, "sd_view": "signals", "base_qs": base_qs,
-            "week_start": week_start_tsi(), **data,
-        })
-    tf = tf if tf in ("sd", "sd1h", "sd15m") else "sd"
-    if view == "journal":
-        ctx = await _journal_context(db, tf, q.get("stage") or "all", q.get("symbol") or "",
-                                     int(q.get("days") or 7), int(q.get("page") or 1), int(q.get("rows_open") or 0),
-                                     q.get("min_score") or "")
-        return templates.TemplateResponse(request=request, name="setup_journal.html", context={
-            "user": user, "active_page": "sd", "sd_hub": True, "sd_view": "journal", **ctx,
-        })
-    return templates.TemplateResponse(request=request, name="radar.html", context={
-        "user": user, "active_page": "sd", "sd_hub": True, "sd_view": "radar",
-        "tf": tf, "tf_label": _tf_label(tf), **_radar_filters(request),
-    })
+@app.get("/sd-signals", response_class=HTMLResponse)
+@app.get("/sd-izleme", response_class=HTMLResponse)
+async def sd_closed_redirect():
+    """29.11: S/D kapali -- eski S/D linkleri (yer imi) Dashboard'a."""
+    return RedirectResponse(url="/", status_code=303)
+
+
+# 29.11 (kullanici): S/D stratejisi komple kapatildi -- route yorumda, eski link Dashboard'a duser (asagi).
+# @app.get("/sd", response_class=HTMLResponse)
+# async def sd_hub_page(request: Request, db: AsyncSession = Depends(get_db)):
+    # """S/D tek sayfa (03.11, kullanici): ?view=radar|journal|signals, ?tf=sd|sd1h|sd15m (signals: all). Ayni sablonlar,
+    # `sd_hub=True` ile kendi basliklarini/CRT sekmelerini gizleyip `_sd_tabs.html`'i basar."""
+    # user = get_current_user(request)
+    # if not user:
+        # return RedirectResponse(url="/login", status_code=303)
+    # q = request.query_params
+    # view = q.get("view") or "radar"
+    # view = view if view in ("radar", "journal", "signals", "score") else "radar"
+    # tf = q.get("tf") or "sd"
+    # if view == "score":
+        # # S/D Skor Tablosu (04.11, kullanici): app/sd_score_table.py, arayuz Turkce
+        # from app.sd_score_table import build_sd_score_table
+        # data = await build_sd_score_table(db, tf)
+        # return templates.TemplateResponse(request=request, name="sd_score_table.html", context={
+            # "user": user, "active_page": "sd", "sd_view": "score", **data,
+        # })
+    # if view == "signals":
+        # tf = tf if tf in ("all", "sd", "sd1h", "sd15m") else "all"
+        # from app.sd_signals import build_sd_signals, week_start_tsi
+        # date_from = q.get("date_from") if "date_from" in q else week_start_tsi()
+        # data = await build_sd_signals(db, tf=tf, status=q.get("status") or "all", market=q.get("market") or "all",
+                                      # direction=q.get("direction") or "all", date_from=date_from or "",
+                                      # date_to=q.get("date_to") or "", page=int(q.get("page") or 1),
+                                      # result=q.get("result") or "all", confirm=q.get("confirm") or "all")
+        # base_qs = urlencode({"tf": data["tf"], "market": data["market"], "direction": data["direction"],
+                             # "result": data["result"], "confirm": data["confirm"],
+                             # "date_from": data["date_from"], "date_to": data["date_to"]})
+        # return templates.TemplateResponse(request=request, name="sd_signals.html", context={
+            # "user": user, "active_page": "sd", "sd_hub": True, "sd_view": "signals", "base_qs": base_qs,
+            # "week_start": week_start_tsi(), **data,
+        # })
+    # tf = tf if tf in ("sd", "sd1h", "sd15m") else "sd"
+    # if view == "journal":
+        # ctx = await _journal_context(db, tf, q.get("stage") or "all", q.get("symbol") or "",
+                                     # int(q.get("days") or 7), int(q.get("page") or 1), int(q.get("rows_open") or 0),
+                                     # q.get("min_score") or "")
+        # return templates.TemplateResponse(request=request, name="setup_journal.html", context={
+            # "user": user, "active_page": "sd", "sd_hub": True, "sd_view": "journal", **ctx,
+        # })
+    # return templates.TemplateResponse(request=request, name="radar.html", context={
+        # "user": user, "active_page": "sd", "sd_hub": True, "sd_view": "radar",
+        # "tf": tf, "tf_label": _tf_label(tf), **_radar_filters(request),
+    # })
 
 
 # ──────────────────── Analytics Page ────────────────────
@@ -2023,11 +2098,12 @@ async def api_radar(request: Request):
     tf = _parse_tf(request.query_params.get("tf"))
     flt = _radar_filters(request)
     snap = get_radar_snapshot(strategy=tf)
-    if tf.startswith("sd"):
-        from app.sd_signals import _fmt_p          # 03.11 (kullanici): S/D sayfalarinda fiyat 2 ondalik (>= 10)
-        _px = lambda v: _fmt_p(v) if v is not None else None
-    else:
-        _px = lambda v: _fmt_price(v) if v is not None else None
+    # 29.11: S/D kapatildi
+    # if tf.startswith("sd"):
+    #     from app.sd_signals import _fmt_p          # 03.11 (kullanici): S/D sayfalarinda fiyat 2 ondalik (>= 10)
+    #     _px = lambda v: _fmt_p(v) if v is not None else None
+    # else:
+    _px = lambda v: _fmt_price(v) if v is not None else None
     ws = market_data.status()
 
     symbols = []
@@ -2072,23 +2148,24 @@ async def api_radar(request: Request):
             "purge_time": _fmt_date_tsi(e["purge_time"]) if e.get("purge_time") else None,
             "crt_bar_time": _fmt_date_tsi(e["crt_bar_time"]) if e.get("crt_bar_time") else None,
             "updated_at": _fmt_date_tsi(e["updated_at"]) if e.get("updated_at") else None,
-            # S/D sekmesinin sutunlari (bolge tipi, tazelik, leg-out gucu...); CRT'de None.
-            "sd": e.get("sd"),
+            # S/D sekmesinin sutunlari (29.11: S/D kapatildi)
+            # "sd": e.get("sd"),
         })
     # 01.10 (kullanici): yuksek skor en ustte; skoru olmayan (no_setup / no_data) en altta.
     # Esit skorda eski sira (durum onceligi, sonra sembol).
     symbols.sort(key=lambda x: (x["score"] is None, -(x["score"] or 0), x["rank"], x["symbol"]))
 
     cnt = _Counter(s["state"] for s in symbols)
-    if tf.startswith("sd"):
-        # S/D sekmesi: canli bolge (olu haric) = setup, kapiyi gecen = "waiting" karsiligi.
-        live = sum(n for k, n in cnt.items() if k.startswith("sd_") and k != "sd_dead")
-        summary = {
-            "total": len(symbols), "waiting": cnt.get("sd_ready", 0),
-            "potential": live - cnt.get("sd_ready", 0), "setups": live,
-            "idle": cnt.get("no_setup", 0) + cnt.get("no_data", 0),
-        }
-    else:
+    # 29.11: S/D kapatildi
+    # if tf.startswith("sd"):
+    #     # S/D sekmesi: canli bolge (olu haric) = setup, kapiyi gecen = "waiting" karsiligi.
+    #     live = sum(n for k, n in cnt.items() if k.startswith("sd_") and k != "sd_dead")
+    #     summary = {
+    #         "total": len(symbols), "waiting": cnt.get("sd_ready", 0),
+    #         "potential": live - cnt.get("sd_ready", 0), "setups": live,
+    #         "idle": cnt.get("no_setup", 0) + cnt.get("no_data", 0),
+    #     }
+    if True:   # 29.11: eski `else` dali (CRT ozeti), girinti korunsun diye
         summary = {
             "total": len(symbols),
             "waiting": cnt.get("waiting", 0),
@@ -2096,14 +2173,14 @@ async def api_radar(request: Request):
                 cnt.get("no_cisd", 0) + cnt.get("c2_open", 0) + cnt.get("low_rr", 0) + cnt.get("missed", 0)
                 + cnt.get("invalidated", 0)  # + cnt.get("same_color", 0)  # eski hard filter
                 + cnt.get("tight_stop", 0) + cnt.get("bias_mismatch", 0)
-                + cnt.get("cluster_limit", 0) + cnt.get("same_setup", 0) + cnt.get("liq_unswept", 0)
+                + cnt.get("cluster_limit", 0) + cnt.get("same_setup", 0) + cnt.get("liq_unswept", 0) + cnt.get("liq_broken", 0)
                 + cnt.get("stale", 0) + cnt.get("same_bar_sl", 0) + cnt.get("week_gap", 0)
                 + cnt.get("past_sl", 0) + cnt.get("missed_quality", 0) + cnt.get("no_confirm", 0)
             ),
             "setups": sum(cnt.get(k, 0) for k in (
                 "waiting", "c2_open", "no_cisd", "low_rr", "missed", "stopped", "invalidated",
                 # "same_color",  # eski hard filter
-                "tight_stop", "bias_mismatch", "cluster_limit", "same_setup", "liq_unswept", "low_quality",
+                "tight_stop", "bias_mismatch", "cluster_limit", "same_setup", "liq_unswept", "liq_broken", "low_quality",
                 "has_open", "duplicate", "deleted_before", "corr_open", "stale", "same_bar_sl", "week_gap",
                 "past_sl", "missed_quality", "no_confirm",
             )),
@@ -2283,13 +2360,13 @@ async def recalc_scores(request: Request, db: AsyncSession = Depends(get_db)):
                     pd_labels=pd_labels, purge_idx=purge_idx, df_1d=df_1d,
                     df_ltf=df_ltf, timeframe=sig.timeframe or STRATEGY_4H, with_parts=True,
                 )
-                # 29.10 4H yeni tablo: CISD mumu guclu kalemi (sinyalin kendi onay mumundan), tavan 9 icinde.
-                from app.crt_engine import CISD_STRONG_DISP, SCORE_V2_TFS
+                # 29.10 4H yeni tablo: CISD mumu guclu kalemi (sinyalin kendi onay mumundan), tavan icinde (29.11: 10).
+                from app.crt_engine import CISD_STRONG_DISP, SCORE_V2_TFS, base_score_cap
                 from app.scanner import _cisd_features, _min_score
                 if (sig.timeframe or STRATEGY_4H) in SCORE_V2_TFS:
                     disp = _cisd_features(sig, df_ltf, sig.direction).get("cisd_disp")
                     if isinstance(disp, (int, float)) and disp >= CISD_STRONG_DISP:
-                        score = max(0, min(9, int(parts.get("raw") or 0) + 1))
+                        score = max(0, min(base_score_cap(sig.timeframe or STRATEGY_4H), int(parts.get("raw") or 0) + 1))
 
                 # SMT bonusu (detection ile ayni mantik): korele parite 15M
                 # divergence varsa +SMT_QUALITY_BONUS (max 10). purge_time'a gore sabitlenir.
@@ -2303,7 +2380,7 @@ async def recalc_scores(request: Request, db: AsyncSession = Depends(get_db)):
                         df_15m, corr_15m, sig.direction, sig.purge_time, window_hours=smt_hours,
                     ):
                         smt_pair = to_display_symbol(corr)
-                        score = min(MAX_QUALITY_SCORE, int(score) + bonus)
+                        score = min(int(cfg.get("max_score", MAX_QUALITY_SCORE)), int(score) + bonus)
                         if score >= _min_score(cfg):
                             bias = "BULLISH" if sig.direction == "LONG" else "BEARISH"
                         elif score <= 3:

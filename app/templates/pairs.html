@@ -1,0 +1,312 @@
+{% extends "base.html" %}
+
+{% block title %}TradeRadar - Pairs{% endblock %}
+
+{# 29.11 (kullanici istegi): parite bazinda ozet -- hesap app/pair_summary.py, kurallar Dashboard / Calendar ile ayni. #}
+{% from '_session_macros.html' import session_badge %}
+{% macro rfmt(v) %}{% if v is none %}—{% else %}{{ '%+.2f'|format(v) }}R{% endif %}{% endmacro %}
+{% macro rcls(v) %}{% if v is not none and v > 0 %}text-green-400{% elif v is not none and v < 0 %}text-red-400{% else %}text-gray-300{% endif %}{% endmacro %}
+{% macro wbl(x) %}<span class="text-green-400">{{ x.wins }}W</span> <span class="text-gray-300">{{ x.be }}BE</span> <span class="text-red-400">{{ x.losses }}L</span>{% endmacro %}
+{% macro wr(x) %}{% if x.win_rate is none %}—{% else %}{{ '%.0f'|format(x.win_rate) }}%{% endif %}{% endmacro %}
+
+{% macro breakdown(title, rows) %}
+<div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden">
+    <h3 class="px-4 py-2.5 border-b border-dark-600 text-xs font-semibold text-gray-500 uppercase tracking-wider">{{ title }}</h3>
+    <table class="w-full">
+        <thead>
+            <tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                <th class="px-3 py-1.5 text-left font-semibold"></th>
+                <th class="px-3 py-1.5 text-right font-semibold">TRADES</th>
+                <th class="px-3 py-1.5 text-left font-semibold">W / BE / L</th>
+                <th class="px-3 py-1.5 text-right font-semibold">WR</th>
+                <th class="px-3 py-1.5 text-right font-semibold">R</th>
+                <th class="px-3 py-1.5 text-right font-semibold">AVG</th>
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-dark-700">
+            {% for g in rows %}
+            <tr>
+                <td class="px-3 py-1.5 text-xs text-white whitespace-nowrap">{{ g.label }}</td>
+                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{{ g.n }}</td>
+                <td class="px-3 py-1.5 text-[11px] whitespace-nowrap">{{ wbl(g) }}</td>
+                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{{ wr(g) }}</td>
+                <td class="px-3 py-1.5 text-xs text-right font-semibold whitespace-nowrap {{ rcls(g.total_r) }}">{{ rfmt(g.total_r) }}</td>
+                <td class="px-3 py-1.5 text-xs text-right whitespace-nowrap {{ rcls(g.avg_r) }}">{{ rfmt(g.avg_r) }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" class="px-3 py-4 text-center text-xs text-gray-600">—</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endmacro %}
+
+{% block body %}
+<div class="flex h-full">
+
+    {% include 'sidebar.html' %}
+
+    <main class="flex-1 overflow-auto">
+        <div class="p-3 md:p-6">
+            <div class="mb-5">
+                <h1 class="text-xl font-bold text-white">Pairs</h1>
+                <p class="text-sm text-gray-500 mt-0.5">Engine signals per pair — trades, W / BE / L, R. Click a pair for its breakdown and trade list.</p>
+            </div>
+
+            <!-- Filtreler -->
+            <form method="GET" action="/pairs" class="mb-5 p-4 bg-dark-800 rounded-xl border border-dark-600">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">STRATEGY</label>
+                        <select name="tf" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All'), ('4h', '4H-15M'), ('1d', '1D-1H')] %}
+                            <option value="{{ key }}" {% if tf == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">MARKET</label>
+                        <select name="market" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All'), ('crypto', 'Crypto'), ('fx', 'FX')] %}
+                            <option value="{{ key }}" {% if market == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">CLOSED</label>
+                        <select name="days" class="w-36 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All time'), ('7', 'Last 7 days'), ('30', 'Last 30 days'), ('90', 'Last 90 days')] %}
+                            <option value="{{ key }}" {% if days == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    {% if symbol %}<input type="hidden" name="symbol" value="{{ symbol }}">{% endif %}
+                    <button type="submit" class="px-5 py-2 bg-accent-blue hover:bg-accent-blue/80 text-white text-sm font-medium rounded-lg transition">Filter</button>
+                </div>
+            </form>
+
+            <!-- Toplam -->
+            {% set t = total %}
+            <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-5">
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Total R</p>
+                    <p class="text-2xl font-bold mt-1 {{ rcls(t.total_r) }}">{{ rfmt(t.total_r) }}</p>
+                    <p class="text-[11px] text-gray-500">{% if t.avg_r is not none %}{{ rfmt(t.avg_r) }} per trade{% endif %}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Trades</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.n }}</p>
+                    <p class="text-[11px]">{{ wbl(t) }}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Win rate</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ wr(t) }}</p>
+                    <p class="text-[11px] text-gray-500">W / (W + L)</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Pairs traded</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.pairs }}</p>
+                    <p class="text-[11px]"><span class="text-green-400">{{ t.pos_pairs }} positive</span> · <span class="text-red-400">{{ t.neg_pairs }} negative</span></p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Open now</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.active }}</p>
+                    <p class="text-[11px] text-amber-400">{{ t.waiting }} waiting entry</p>
+                </div>
+            </div>
+
+            <!-- Parite tablosu -->
+            <section class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden mb-5">
+                <div class="overflow-x-auto">
+                <table class="w-full">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-xs text-gray-500">
+                            <th class="px-3 py-2 text-left font-semibold">PAIR</th>
+                            <th class="px-3 py-2 text-left font-semibold">MARKET</th>
+                            <th class="px-3 py-2 text-left font-semibold">STRATEGY</th>
+                            <th class="px-3 py-2 text-right font-semibold">TRADES</th>
+                            <th class="px-3 py-2 text-left font-semibold">W / BE / L</th>
+                            <th class="px-3 py-2 text-right font-semibold">WIN RATE</th>
+                            <th class="px-3 py-2 text-right font-semibold">TOTAL R</th>
+                            <th class="px-3 py-2 text-right font-semibold">AVG R</th>
+                            <th class="px-3 py-2 text-right font-semibold">BEST</th>
+                            <th class="px-3 py-2 text-right font-semibold">WORST</th>
+                            <th class="px-3 py-2 text-right font-semibold">LONG</th>
+                            <th class="px-3 py-2 text-right font-semibold">SHORT</th>
+                            <th class="px-3 py-2 text-right font-semibold" title="Gross win R / gross loss R">PF</th>
+                            <th class="px-3 py-2 text-right font-semibold">OPEN</th>
+                            <th class="px-3 py-2 text-left font-semibold">LAST CLOSED</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for p in pairs %}
+                        <tr class="hover:bg-dark-700/50 {% if p.symbol == symbol %}bg-accent-blue/10{% endif %}">
+                            <td class="px-3 py-2 text-sm font-medium whitespace-nowrap">
+                                <a href="/pairs?{{ qs }}&symbol={{ p.symbol|urlencode }}#detail" class="text-white hover:text-accent-blue">{{ p.label }}</a>
+                            </td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ p.market }}</td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ p.tfs|join(', ') if p.tfs else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ p.n }}</td>
+                            <td class="px-3 py-2 text-[11px] whitespace-nowrap">{% if p.n %}{{ wbl(p) }}{% else %}<span class="text-gray-600">—</span>{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ wr(p) }}</td>
+                            <td class="px-3 py-2 text-xs text-right font-semibold whitespace-nowrap {{ rcls(p.total_r) }}">{{ rfmt(p.total_r) }}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap {{ rcls(p.avg_r) }}">{{ rfmt(p.avg_r) }}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap {{ rcls(p.best) }}">{{ rfmt(p.best) }}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap {{ rcls(p.worst) }}">{{ rfmt(p.worst) }}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap {{ rcls(p.long_r) }}" title="{{ p.long_n }} LONG trades">{% if p.long_n %}{{ p.long_n }} · {{ rfmt(p.long_r) }}{% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap {{ rcls(p.short_r) }}" title="{{ p.short_n }} SHORT trades">{% if p.short_n %}{{ p.short_n }} · {{ rfmt(p.short_r) }}{% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{% if p.pf is not none %}{{ '%.2f'|format(p.pf) }}{% elif p.n and p.losses == 0 and (p.total_r or 0) > 0 %}∞{% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap">
+                                {% if p.active %}<span class="text-white">{{ p.active }}</span>{% endif %}
+                                {% if p.waiting %}<span class="text-amber-400" title="waiting entry">+{{ p.waiting }}</span>{% endif %}
+                                {% if not p.active and not p.waiting %}<span class="text-gray-600">—</span>{% endif %}
+                            </td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ p.last_closed|fmt_date_tsi if p.last_closed else '—' }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="15" class="px-3 py-6 text-center text-sm text-gray-600">No trades for these filters</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+                <p class="px-4 py-2.5 border-t border-dark-600 text-[11px] text-gray-600">
+                    R = realized R (partial profit included). A trade counts in the period it <b>closed</b> (TSİ).
+                    Win rate = W / (W + L), BE not in the denominator. OPEN = active (filled) + <span class="text-amber-400">waiting entry</span>, not in R.
+                </p>
+            </section>
+
+            {% if detail %}
+            {% set d = detail %}{% set st = d.stats %}
+            <section id="detail" class="mb-5">
+                <div class="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+                    <h2 class="text-lg font-bold text-white">{{ d.label }}</h2>
+                    <a href="/pairs?{{ qs }}" class="text-xs text-accent-blue hover:underline">close</a>
+                </div>
+
+                <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+                    <div class="bg-dark-800 rounded-xl border border-dark-600 p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider">Total R</p>
+                        <p class="text-xl font-bold mt-1 {{ rcls(st.total_r) }}">{{ rfmt(st.total_r) }}</p>
+                        <p class="text-[11px] text-gray-500">{% if st.avg_r is not none %}{{ rfmt(st.avg_r) }} per trade{% endif %}</p>
+                    </div>
+                    <div class="bg-dark-800 rounded-xl border border-dark-600 p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider">Trades</p>
+                        <p class="text-xl font-bold mt-1 text-white">{{ st.n }}</p>
+                        <p class="text-[11px]">{{ wbl(st) }} · {{ wr(st) }}</p>
+                    </div>
+                    <div class="bg-dark-800 rounded-xl border border-dark-600 p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider">Best / Worst</p>
+                        <p class="text-xl font-bold mt-1"><span class="{{ rcls(st.best) }}">{{ rfmt(st.best) }}</span></p>
+                        <p class="text-[11px] {{ rcls(st.worst) }}">{{ rfmt(st.worst) }}</p>
+                    </div>
+                    <div class="bg-dark-800 rounded-xl border border-dark-600 p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider">Max drawdown</p>
+                        <p class="text-xl font-bold mt-1 text-red-400">{% if d.max_dd %}−{{ '%.2f'|format(d.max_dd) }}R{% else %}—{% endif %}</p>
+                        <p class="text-[11px] text-gray-500">longest losing streak {{ st.loss_streak }}</p>
+                    </div>
+                    <div class="bg-dark-800 rounded-xl border border-dark-600 p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider">Plan RR · duration</p>
+                        <p class="text-xl font-bold mt-1 text-white">{% if st.avg_plan_rr is not none %}1:{{ '%.2f'|format(st.avg_plan_rr) }}{% else %}—{% endif %}</p>
+                        <p class="text-[11px] text-gray-500">{% if st.avg_hours is not none %}avg {{ '%.1f'|format(st.avg_hours) }} h in trade{% endif %}
+                            {% if st.pf is not none %} · PF {{ '%.2f'|format(st.pf) }}{% endif %}</p>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 mb-4">
+                    {{ breakdown('Strategy', d.by_tf) }}
+                    {{ breakdown('Direction', d.by_dir) }}
+                    {{ breakdown('Exit', d.by_exit) }}
+                    {{ breakdown('Entry model', d.by_model) }}
+                    {{ breakdown('Session (fill)', d.by_session) }}
+                    {{ breakdown('Month (closed)', d.by_month) }}
+                </div>
+
+                {% if d.open %}
+                <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden mb-4">
+                    <h3 class="px-4 py-2.5 border-b border-dark-600 text-xs font-semibold text-gray-500 uppercase tracking-wider">Open now</h3>
+                    <div class="overflow-x-auto">
+                    <table class="w-full">
+                        <thead>
+                            <tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                                <th class="px-3 py-1.5 text-left font-semibold">#</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">TF</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">SIDE</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">STATUS</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">ENTRY</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">SL</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">TP</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">PLAN RR</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">CREATED</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-dark-700">
+                            {% for s in d.open %}
+                            <tr>
+                                <td class="px-3 py-1.5 text-xs text-gray-400">{{ s.id }}</td>
+                                <td class="px-3 py-1.5 text-xs text-gray-300">{{ (s.timeframe or '4h')|upper }}</td>
+                                <td class="px-3 py-1.5"><span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold {% if s.direction == 'LONG' %}bg-green-500/15 text-green-400{% else %}bg-red-500/15 text-red-400{% endif %}">{{ s.direction }}</span></td>
+                                <td class="px-3 py-1.5 text-xs {% if s.status == 'active' %}text-white{% else %}text-amber-400{% endif %}">{{ 'Active' if s.status == 'active' else 'Waiting entry' }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{{ s.entry_price|fmt_price }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{{ s.stop_loss|fmt_price }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{{ s.take_profit|fmt_price }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{% if s.planned_rr is not none %}1:{{ '%.2f'|format(s.planned_rr) }}{% else %}—{% endif %}</td>
+                                <td class="px-3 py-1.5 text-xs text-gray-400 whitespace-nowrap">{{ s.created_at|fmt_date_tsi }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    </div>
+                </div>
+                {% endif %}
+
+                <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden">
+                    <h3 class="px-4 py-2.5 border-b border-dark-600 text-xs font-semibold text-gray-500 uppercase tracking-wider">Closed trades ({{ st.n }})</h3>
+                    <div class="overflow-x-auto">
+                    <table class="w-full">
+                        <thead>
+                            <tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                                <th class="px-3 py-1.5 text-left font-semibold">CLOSED</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">#</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">TF</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">SIDE</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">MODEL</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">SCORE</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">PLAN RR</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">SESSION</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">RESULT</th>
+                                <th class="px-3 py-1.5 text-left font-semibold">EXIT</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">R</th>
+                                <th class="px-3 py-1.5 text-right font-semibold" title="Cumulative R in close order">CUM R</th>
+                                <th class="px-3 py-1.5 text-right font-semibold">HOURS</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-dark-700">
+                            {% for r in d.rows %}{% set s = r.s %}
+                            <tr class="hover:bg-dark-700/50">
+                                <td class="px-3 py-1.5 text-xs text-gray-300 whitespace-nowrap">{{ s.closed_at|fmt_date_tsi }}</td>
+                                <td class="px-3 py-1.5 text-xs text-gray-500">{{ s.id }}</td>
+                                <td class="px-3 py-1.5 text-xs text-gray-300 whitespace-nowrap">{{ r.tf }}</td>
+                                <td class="px-3 py-1.5"><span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold {% if s.direction == 'LONG' %}bg-green-500/15 text-green-400{% else %}bg-red-500/15 text-red-400{% endif %}">{{ s.direction }}</span></td>
+                                <td class="px-3 py-1.5 text-xs text-gray-300">{{ r.model }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{% if s.bias_score is not none %}{{ s.bias_score|int }}{% else %}—{% endif %}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-300">{% if s.planned_rr is not none %}1:{{ '%.2f'|format(s.planned_rr) }}{% else %}—{% endif %}</td>
+                                <td class="px-3 py-1.5 whitespace-nowrap">{{ session_badge(s.entry_filled_time) }}</td>
+                                <td class="px-3 py-1.5 text-xs whitespace-nowrap {% if r.outcome == 'Win' %}text-green-400{% elif r.outcome == 'Loss' %}text-red-400{% else %}text-gray-300{% endif %}">{{ r.outcome }}</td>
+                                <td class="px-3 py-1.5 text-xs text-gray-400 whitespace-nowrap">{{ r.exit }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right font-semibold whitespace-nowrap {{ rcls(s.rr_value) }}">{{ rfmt(s.rr_value) }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right whitespace-nowrap {{ rcls(r.cum) }}">{{ rfmt(r.cum) }}</td>
+                                <td class="px-3 py-1.5 text-xs text-right text-gray-400">{% if s.duration_hours is not none %}{{ '%.1f'|format(s.duration_hours) }}{% else %}—{% endif %}</td>
+                            </tr>
+                            {% else %}
+                            <tr><td colspan="13" class="px-3 py-6 text-center text-sm text-gray-600">No closed trades for this pair in the selected period</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    </div>
+                </div>
+            </section>
+            {% endif %}
+        </div>
+    </main>
+</div>
+{% endblock %}

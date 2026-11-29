@@ -287,6 +287,12 @@ class BingXMarketData:
             if df1h.empty:
                 log.warning("1H derin bootstrap bos dondu: %s", sym)
                 return
+            if df1h.attrs.get("deep_partial"):
+                # 29.11: yarim seri (son sayfa hata) gunler once biter; WS uzerine yeni mum ekleyince bosluk kalir.
+                # Bos donmus gibi davran: store'da seri varsa (evren gecisi) o kalir, yoksa sembol gunluk yenilemeye
+                # kadar veri bekler -- bosluklu seriyle yanlis bias / sahte C1-C2 uretmektense.
+                log.warning("1H derin bootstrap yarim kaldi, kullanilmadi: %s", sym)
+                return
             if deep:
                 d1 = fx_session.resample_from_1h(df1h, "1d", sym)
                 if not d1.empty:
@@ -435,7 +441,11 @@ class BingXMarketData:
             for sym in sess_syms:
                 try:
                     df1h = await fetch_ohlcv_deep(sym, "1h", bars=SESSION_1H_BARS, client=client)
-                    if not df1h.empty:
+                    if df1h.attrs.get("deep_partial"):
+                        # 29.11 (US100 26.11): yarim seri store'daki saglam serinin YERINE yazilmaz -- WS'nin
+                        # tuttugu seri kalir, onarim ertesi gunun yenilemesine.
+                        log.warning("Seans 1H yenileme yarim kaldi, eski seri korundu: %s", sym)
+                    elif not df1h.empty:
                         self.store.set_df(sym, "1h", df1h)
                         self._rebuild_session_htf(sym, full=True)
                 except Exception as e:
@@ -710,14 +720,15 @@ class BingXMarketData:
                             await scanner.close_session_positions(db, self.store)
                     except Exception:
                         log.exception("Cuma kapanisi basarisiz")
-                    try:
-                        # S/D olcumu (05.11): dolmus kripto disi kollar da haftanin son fiyatiyla kapanir
-                        from app import sd_scanner, setup_journal
-                        if sd_scanner.week_close(self.store):
-                            async with async_session() as db:
-                                await setup_journal.flush(db)
-                    except Exception:
-                        log.exception("S/D Cuma kapanisi basarisiz")
+                    # 29.11 (kullanici): S/D stratejisi komple kapatildi -- S/D Cuma kapanisi yok.
+                    # try:
+                        # # S/D olcumu (05.11): dolmus kripto disi kollar da haftanin son fiyatiyla kapanir
+                        # from app import sd_scanner, setup_journal
+                        # if sd_scanner.week_close(self.store):
+                            # async with async_session() as db:
+                                # await setup_journal.flush(db)
+                    # except Exception:
+                        # log.exception("S/D Cuma kapanisi basarisiz")
 
                 # Sonra forming fiyat guncellemeleri (coalesced).
                 if self._pending_price:

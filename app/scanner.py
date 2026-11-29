@@ -52,6 +52,8 @@ from app.crt_engine import (
     detect_ltf_ifvgs,
     CISD_STRONG_DISP,
     SCORE_V2_TFS,
+    SCORE_CAP_V2,
+    base_score_cap,
 )
 from app.database import async_session
 from app.event_log import record_event
@@ -97,6 +99,10 @@ SMT_QUALITY_BONUS = 2  # Korele parite ile 15M SMT divergence varsa +2
 # cozulmus, p 0.01; iki yarida, RR >= 2'de ve 02.10+ taze veride ayni yon; dolum R -0.51 / +0.08). SMT'nin belirleyici
 # oldugu 3 gercek sinyal 3 SL. Puan 0 iken SMT yalniz OLCULUR (`features.smt_div`); smt_pair yazilmaz, arayuzde gorunmez.
 SMT_ALT_4H_BONUS = 0
+# 29.11 (kullanici karari): 4H'te SMT puani HER sembolde 0 -- 4H artik yalniz kripto sinyal aciyor (FX 29.11 kapandi), altcoin
+# zaten 0; puan yalniz BTC<->ETH'te calisiyordu (iki ayda 4 setup). Olcum `features.smt_div` ile surer; tavan 10'a yeni
+# kalem (guclu C2 donusu +1) girdi. 1D'de FX / BTC-ETH +2 kalir (tavan 10 icinde).
+SMT_4H_BONUS = 0
 _SMT_MAJORS = frozenset({"BTCUSDT", "ETHUSDT"})
 MAX_QUALITY_SCORE = 11  # baz tavan 9 + SMT 2
 
@@ -107,7 +113,10 @@ SMT_ALT_1D_BONUS = 0
 
 
 def smt_bonus_for(strategy: str | None, symbol: str | None, market: str | None) -> int:
-    """SMT bulunursa eklenecek puan: 4H / 1D altcoin 0 (4H 29.10, 1D 11.11), digerleri +2. Sembol ham ya da gorunum adi."""
+    """SMT bulunursa eklenecek puan: 4H hepsi 0 (29.11; altcoin 29.10), 1D altcoin 0 (11.11), digerleri +2. Sembol ham ya da
+    gorunum adi."""
+    if (strategy or "4h") == "4h":
+        return SMT_4H_BONUS
     sym = (symbol or "").upper().replace("-", "").replace(".P", "")
     if (market or "").lower() == "crypto" and sym not in _SMT_MAJORS:
         if (strategy or "4h") == "4h":
@@ -288,6 +297,7 @@ STRATEGY_CFG = {
         # 29.10 yeni skor tablosu: esik 6, kume muafiyeti 8. Sinir skor kapisi (`_score7_strict_ok`, esikte bolge
         # girisi yok + key level sarti) KAPALI: yeni esikte sinirdaki 79 setupun 59'unu eliyordu, gecen %75 / elenen %76.
         "min_score": MIN_QUALITY_SCORE_4H,
+        "max_score": SCORE_CAP_V2,   # 29.11: tavan 10 (SMT 0 + guclu C2 donusu +1)
         "cluster_exempt_score": CLUSTER_EXEMPT_MIN_SCORE_4H,
         "score7_requires_cisd_pd": False,
         # 02.11 (kullanici karari -- AUDJPY 4H #191): key level temasi ya da guclu CISD'den en az biri olmadan sinyal
@@ -305,6 +315,7 @@ STRATEGY_CFG = {
         # 11.11 (kullanici karari): 1D yeni skor tablosu (crt_engine.SCORE_V2_TFS) -- C2 kapali +1 kalkti -> esik 7 -> 6,
         # kume muafiyeti 9 -> 8, sinir skor kapisi kapali (4H 29.10 ile ayni mantik).
         "min_score": MIN_QUALITY_SCORE_1D,
+        "max_score": SCORE_CAP_V2,   # 29.11: tavan 10, SMT dahil (4H ile ayni)
         "cluster_exempt_score": CLUSTER_EXEMPT_MIN_SCORE_1D,
         "score7_requires_cisd_pd": False,
         # 11.11 (kullanici karari): 1D'ye altcoinler girince "ayni setup tek islem" en fazla 2 -- butun coinler ayni gun
@@ -791,6 +802,63 @@ def _liq_sweep_state(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str
     return {"level": float(level), "swept": bool(swept), "ext": ext}
 
 
+# Likidite kapisinda CRT bozulmasi (29.11, kullanici karari -- ARB 4H #258): kapi bu setup'a uygulaniyorsa (C2
+# ucunun hemen otesinde alinmamis likidite) ve C2'den sonra KAPANMIS bir HTF mumu C2 ucunun (supurmenin kendisi,
+# `purge_extreme`) otesinde kapandiysa (SHORT: close > C2 high, LONG: close < C2 low) setup biter -- radar/Journal
+# `liq_broken`, log `SKIPPED (CRT BROKEN)`, bekleyen kayit silinir. Neden: supurmeden sonra yeni uc (SL) C2
+# acilisindan bugune en uc fiyat oldugu icin sinirsiz kayiyordu; ARB'de C3 C2 tepesinin (0.11488) ustunde 0.11651'de
+# kapandi, fiyat 0.12011'e cikti, motor o tepeden yeni CISD/BPR ile SL 0.12011'li "26.11 CRT'si" sinyali acti.
+# Olcu C1 ucu degil C2 ucu (kullanici 29.11): LINK #181'de (kuralin dogdugu vaka) C3 C1 dibinin 9 tick altinda
+# kapandi ama C2 dibinin hep ustunde kaldi, likidite iki mum sonra alinip TP'ye gitti -- C1 olcusu onu da eliyordu.
+# Kapi yokken (yakin likidite yok) davranis degismez. False eski davranis.
+LIQ_CRT_BREAK_CANCEL = True
+
+# Gecmis dolum aramasinda (backfill + dinlenen emir) dolum mumu girise retest tarafindan gelmeli (29.11, LINK 1D #252;
+# `_retest_side_ok`). Canli mum kapanisi yolu acilisi gormedigi icin kural orada yok; bolge tarafinda
+# `crt_engine.IFVG_INVERT_AFTER_EXTREME` (inversion uctan sonra + C2 icinde de mitigasyon) ayni durumu engelliyor.
+RETEST_SIDE_REQUIRED = True
+
+
+def _crt_broken_after_c2(setup: CRTSetup, df_htf: pd.DataFrame | None, df_ltf: pd.DataFrame | None,
+                         c2_hours: float, ltf_key: str):
+    """C2'den sonra C2 ucunun (`setup.purge_extreme`) otesinde kapanan ilk KAPANMIS HTF mumunun acilisi ya da None.
+
+    Supurme dalindaki `dataclasses.replace(purge_extreme=yeni uc)`'tan ONCE cagrilmali -- uc o anda C2'ninkidir.
+
+    "Simdi" serinin son LTF mumunun bitisi (duvar saatiyle kirpilir): olusan HTF mumunun anlik fiyati
+    kapanis sayilmaz."""
+    if (df_htf is None or df_htf.empty or df_ltf is None or df_ltf.empty or setup.purge_time is None):
+        return None
+    c2_ext = setup.purge_extreme
+    if c2_ext is None:
+        return None
+    start = pd.Timestamp(setup.purge_time)
+    start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+    hrs = pd.Timedelta(hours=float(c2_hours))
+    start = start + hrs                                  # C2'den sonraki ilk HTF mumu
+    try:
+        ltf_dur = pd.Timedelta(ltf_key)
+    except ValueError:
+        ltf_dur = pd.Timedelta(0)
+    last = pd.Timestamp(df_ltf.index[-1])
+    last = last.tz_localize("UTC") if last.tzinfo is None else last.tz_convert("UTC")
+    end = min(last + ltf_dur, pd.Timestamp.now(tz="UTC"))
+    idx = df_htf.index
+    if idx.tz is None:
+        idx = idx.tz_localize("UTC")
+    else:
+        idx = idx.tz_convert("UTC")
+    mask = (idx >= start) & (idx + hrs <= end)
+    if not mask.any():
+        return None
+    closes = df_htf["close"].values[mask]
+    opens = idx[mask]
+    hit = closes > float(c2_ext) if setup.direction == "SHORT" else closes < float(c2_ext)
+    if not hit.any():
+        return None
+    return opens[int(hit.argmax())]
+
+
 # Kalici silme (01.10, kullanici karari — IZLEME.md "Silinen waiting setup" H3): bekleyen kayit bir kez
 # silindiyse ayni CRT'den (strateji + sembol + yon + purge) bir daha sinyal acilmaz. Kapi girdileri (skor, dar
 # stop esigi, CRT penceresi) mum mum oynadigi icin sinirdaki setup silinip ilk gectigi mumda yeniden doguyordu:
@@ -978,7 +1046,7 @@ POT_WAIT_GATES = frozenset({
 # Firsat bitti: TP tarafi tuketildi / fiyat SL'yi gecti / bayat. CRT asamasindaki zincir C2 kapaninca sessizce biter.
 POT_DEAD_GATES = frozenset({
     "target_taken", "past_tp", "near_tp", "past_sl", "stale", "week_gap", "invalidated", "missed_quality",
-    "liq_unswept", "tight_stop",
+    "liq_unswept", "liq_broken", "tight_stop",
 })
 POT_LIVE_STATES = ("crt", "wait", "fill")
 POT_NEW_STATES = frozenset({"crt", "wait", "fill", "lowq", "done", "signal"})
@@ -2133,6 +2201,21 @@ def _cut_asof(df: pd.DataFrame | None, asof: datetime | None) -> pd.DataFrame | 
     return df[df.index <= _asof_index(df, asof)]
 
 
+def _retest_side_ok(direction: str, row, entry: float) -> bool:
+    """Dolum mumu girise retest tarafindan mi geldi? (29.11, kullanici -- LINK 1D #252)
+
+    LONG limit emri fiyat girisin USTUNDEYKEN asagi gelince dolar: mum girisin altinda ACILDIYSA fiyat zaten
+    girisin altindaydi, dokunus retest degil (LINK: 18:00 TSI mumu 8.557-8.740, giris 8.788 -- "dolum" sayildi,
+    fiyat 8.788'e hic donmeden TP'ye gitti). SHORT aynasi. Acilis kolonu yoksa engellemez."""
+    if not RETEST_SIDE_REQUIRED:
+        return True
+    try:
+        o = float(row["open"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return o >= entry if direction == "LONG" else o <= entry
+
+
 def _first_post_cisd_fill_ts(
     df_ltf: pd.DataFrame | None,
     direction: str,
@@ -2158,6 +2241,8 @@ def _first_post_cisd_fill_ts(
                 continue
         elif high < ent:
             continue
+        if not _retest_side_ok(direction, row, ent):
+            continue                     # 29.11: fiyat girisin yanlis tarafindan geliyor -- retest degil
         if sl is not None and _hits_sl(direction, high, low, sl) and (
             tp is None or not _hits_tp(direction, high, low, tp)
         ):
@@ -2240,6 +2325,8 @@ def _resting_fill_ts(sig: Signal, df_ltf: pd.DataFrame | None, cfg: dict) -> dat
             return None
         if ev != "fill":
             continue
+        if not _retest_side_ok(sig.direction, row, entry):
+            continue                     # 29.11: yanlis taraftan dokunus retest degil
         if cfg.get("require_c2_closed") and (
             not sig.c2_closed or (c2_end is not None and bar_ts < c2_end)
         ):
@@ -2400,6 +2487,7 @@ def _zone_candidates(setup: CRTSetup, df_ltf: pd.DataFrame | None, c2_hours: flo
         crt_high=setup.key_level_high,
         crt_bar_time=setup.crt_bar_time,
         c2_hours=c2_hours,
+        sweep_extreme=getattr(setup, "purge_extreme", None),   # 29.11: inversion uctan sonra (supurmede yeni uc)
     )
     long = setup.direction == "LONG"
     zones.sort(key=lambda z: z.entry_for(setup.direction), reverse=long)
@@ -2654,8 +2742,8 @@ def _cisd_features(cisd, df_ltf: pd.DataFrame | None, direction: str | None) -> 
 
 
 def _apply_cisd_item(setup: CRTSetup, cisd_disp, strategy: str | None, max_score: int = MAX_QUALITY_SCORE) -> None:
-    """4H yeni tablo (29.10): CISD onay mumu guclu (`cisd_disp` >= CISD_STRONG_DISP) +1, tavan (9) icinde, SMT tavandan
-    sonra. Onay mumu yoksa 0. Idempotent -- ayni setupa ikinci cagri (gercek CISD onizlemeden farkliysa) farki duzeltir.
+    """4H yeni tablo (29.10): CISD onay mumu guclu (`cisd_disp` >= CISD_STRONG_DISP) +1, tavan icinde (29.11'den beri 10,
+    `base_score_cap`), SMT tavandan sonra. Onay mumu yoksa 0. Idempotent -- ayni setupa ikinci cagri (gercek CISD onizlemeden farkliysa) farki duzeltir.
     Journal 4H (21.10+ 328 setup): guclu %81 / degil %60 TP once."""
     parts = setup.score_parts
     if strategy not in SCORE_V2_TFS or not isinstance(parts, dict):
@@ -2666,7 +2754,7 @@ def _apply_cisd_item(setup: CRTSetup, cisd_disp, strategy: str | None, max_score
         return
     raw = int(parts.get("raw") or 0) + want - have
     smt = int(parts.get("smt") or 0)
-    score = min(max_score, max(0, min(9, raw - smt)) + smt)
+    score = min(max_score, max(0, min(base_score_cap(strategy), raw - smt)) + smt)
     parts.update(cisd=want, raw=raw, score=score)
     setup.bias_score = score
     if score >= _min_score(STRATEGY_CFG.get(strategy)):
@@ -2745,6 +2833,15 @@ def _entry_candidates(setup: CRTSetup, cisd, df_ltf, zone=None, bpr=None) -> dic
             # cevresindeki kapali mumlar; gerisini `setup_journal._cfvg_step` mum mum tamamlar.
             out[journal.CFVG_STATE] = _cfvg_seed(df_ltf, cisd.cisd_time)
         out[journal.BREAK_SEED] = _break_seed(setup, cisd, df_ltf)
+        # 29.11 (OILBRENT 1D #28708): motorun dolum aramasinin basladigi an -- CISD onay mumu, bolge girisinde
+        # bolgenin olustugu mum (gecmis dolum aramasiyla ayni kural). Journal 1D'de seviyeleri C2 kapanisinda
+        # yeniden dondurunca bu andan donmaya kadarki kapanmis mumlari geriye oynatir (`setup_journal._replay_c2_window`).
+        if getattr(cisd, "confirmed", False) and getattr(cisd, "cisd_time", None) is not None:
+            ff = _as_utc(cisd.cisd_time)
+            zr = getattr(cisd, "zone_ready_time", None)
+            if zr is not None and _as_utc(zr) > ff:
+                ff = _as_utc(zr)
+            out[journal.FILL_FROM_SEED] = ff
     except Exception:
         log.exception("entry candidates failed for %s", getattr(setup, "symbol", "?"))
     return out
@@ -3050,6 +3147,8 @@ async def _load_frames(
         # Store yoksa da HTF'yi BingX'ten ham cekmeyiz: 4H/1D NY-hizali
         # sentezlenir, LTF'den olu seans barlari elenir (bkz. app/session.py).
         df1h = await fetch_ohlcv_deep(bingx_symbol, "1h", bars=SESSION_1H_BARS, client=client)
+        if df1h.attrs.get("deep_partial"):   # 29.11: yarim seri gunler once biter -> veri yok say
+            df1h = df1h.iloc[0:0]
         frames["1h"] = fx_session.drop_dead_session(df1h, bingx_symbol)
         frames["4h"] = fx_session.resample_from_1h(df1h, "4h", bingx_symbol)
         frames["1d"] = fx_session.resample_from_1h(df1h, "1d", bingx_symbol)
@@ -3535,6 +3634,21 @@ async def _detect_and_create_waiting_locked(
 
     # Yakin asil likidite (28.10, LIQ_SWEEP_*): alinmadiysa giris yok, setup izlenir; alindiysa uc + SL yeni uca.
     liq = _liq_sweep_state(setup, df_ltf, strategy)
+    if liq is not None and LIQ_CRT_BREAK_CANCEL:
+        broke_at = _crt_broken_after_c2(setup, df_htf, df_ltf, cfg["c2_hours"], ltf_key)
+        if broke_at is not None:
+            if existing_pending is not None:
+                await _delete_pending(session, existing_pending, "liq_broken")
+            _radar("liq_broken", direction=setup.direction,
+                       score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias,
+                       smt=setup.smt_pair, pd=setup.pd_array)
+            lk = ("liq_broken",) + _sticky_key(strategy, setup.symbol, setup.direction, setup.purge_time)
+            if lk not in _STICKY_LOGGED:   # her LTF kapanisinda yeniden degerlendiriliyor; satir anahtar basina bir kez
+                _STICKY_LOGGED.add(lk)
+                log.info("SKIPPED (CRT BROKEN): %s %s likidite kapisinda C2 ucu %s otesinde HTF kapanis (%s) -- setup bitti.",
+                         setup.symbol, setup.direction, setup.purge_extreme, broke_at)
+            await _gated("liq_broken")
+            return None
     if liq is not None and not liq["swept"]:
         if existing_pending is not None:
             await _delete_pending(session, existing_pending, "liq_unswept")
@@ -5061,20 +5175,21 @@ async def on_candle_closed(bingx_symbol: str, timeframe: str, store: object) -> 
         strategies.append(STRATEGY_1W)
     if timeframe in ("1h", "5m") and bingx_symbol in get_h1_symbols_flat():
         strategies.append(STRATEGY_1H)
-    if timeframe == "5m" and not strategies:
-        # S/D 1H olcumu 5m ile (03.11, SD_5M_ENABLED): yalniz Journal izleme (limit + CHOCH kollari); tespit 1h kapanisinda.
-        try:
-            df5 = store.get_df(bingx_symbol, "5m")
-            if df5 is not None and len(df5) >= 2:
-                jb = df5.iloc[-2]
-                for sd_strategy in ("sd1h", "sd15m"):
-                    journal.track_bar(sd_strategy, to_display_symbol(bingx_symbol), jb.name, float(jb["high"]),
-                                      float(jb["low"]), float(jb["close"]))
-                async with async_session() as session:
-                    await _flush_journal_and_potential(session)
-        except Exception:
-            log.exception("sd1h 5m track failed for %s", bingx_symbol)
-        return
+    # 29.11 (kullanici): S/D stratejisi komple kapatildi -- olcum de yok.
+    # if timeframe == "5m" and not strategies:
+        # # S/D 1H olcumu 5m ile (03.11, SD_5M_ENABLED): yalniz Journal izleme (limit + CHOCH kollari); tespit 1h kapanisinda.
+        # try:
+            # df5 = store.get_df(bingx_symbol, "5m")
+            # if df5 is not None and len(df5) >= 2:
+                # jb = df5.iloc[-2]
+                # for sd_strategy in ("sd1h", "sd15m"):
+                    # journal.track_bar(sd_strategy, to_display_symbol(bingx_symbol), jb.name, float(jb["high"]),
+                                      # float(jb["low"]), float(jb["close"]))
+                # async with async_session() as session:
+                    # await _flush_journal_and_potential(session)
+        # except Exception:
+            # log.exception("sd1h 5m track failed for %s", bingx_symbol)
+        # return
     if not strategies:
         return
     try:
@@ -5098,16 +5213,17 @@ async def on_candle_closed(bingx_symbol: str, timeframe: str, store: object) -> 
                 await detect_and_create_waiting(
                     session, bingx_symbol, frames, store=store, strategy=strategy,
                 )
-            # Supply / Demand (03.11, olcum modu): 4H kapanisinda bolge tespiti, 15m kapanisinda Journal izleme.
-            if timeframe == "4h":
-                from app import sd_scanner
-                sd_scanner.evaluate_symbol(bingx_symbol, frames)
-            if timeframe == "1h":   # 1H bolge (altcoinsiz: 1h akisi yalniz 1D evreninde)
-                from app import sd_scanner
-                sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd1h")
-            if timeframe == "15m" and is_w1_symbol(bingx_symbol):   # 15m bolge (03.11): 1D evreni, 5m izleme
-                from app import sd_scanner
-                sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd15m")
+            # 29.11 (kullanici): S/D stratejisi komple kapatildi -- olcum de yok.
+            # # Supply / Demand (03.11, olcum modu): 4H kapanisinda bolge tespiti, 15m kapanisinda Journal izleme.
+            # if timeframe == "4h":
+                # from app import sd_scanner
+                # sd_scanner.evaluate_symbol(bingx_symbol, frames)
+            # if timeframe == "1h":   # 1H bolge (altcoinsiz: 1h akisi yalniz 1D evreninde)
+                # from app import sd_scanner
+                # sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd1h")
+            # if timeframe == "15m" and is_w1_symbol(bingx_symbol):   # 15m bolge (03.11): 1D evreni, 5m izleme
+                # from app import sd_scanner
+                # sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd15m")
             if ltf_strategy and has_open_symbol(display_symbol, timeframe=ltf_strategy):
                 df_ltf = store.get_df(bingx_symbol, timeframe)
                 if df_ltf is not None and len(df_ltf) >= 2:
@@ -5135,13 +5251,14 @@ async def on_candle_closed(bingx_symbol: str, timeframe: str, store: object) -> 
                                       float(jb["close"]))
                     # 11.11: 1D / 1W potansiyel zincirinin fiyat takibi (mesajdaki seviyelerle)
                     await _track_potential_bar(session, ltf_strategy, display_symbol, df_bar)
-                    if timeframe == "15m":
-                        # sd1h: sembolun 5m serisi varsa 15m ile IKINCI kez izlenmez (5m kapanisi yukarida).
-                        df5 = store.get_df(bingx_symbol, "5m")
-                        sd_list = ["sd"] if df5 is not None and len(df5) else ["sd", "sd1h", "sd15m"]
-                        for sd_strategy in sd_list:
-                            journal.track_bar(sd_strategy, display_symbol, jb.name, float(jb["high"]), float(jb["low"]),
-                                              float(jb["close"]))
+                    # 29.11: S/D kapatildi -- 15m Journal izlemesi yok.
+                    # if timeframe == "15m":
+                        # # sd1h: sembolun 5m serisi varsa 15m ile IKINCI kez izlenmez (5m kapanisi yukarida).
+                        # df5 = store.get_df(bingx_symbol, "5m")
+                        # sd_list = ["sd"] if df5 is not None and len(df5) else ["sd", "sd1h", "sd15m"]
+                        # for sd_strategy in sd_list:
+                            # journal.track_bar(sd_strategy, display_symbol, jb.name, float(jb["high"]), float(jb["low"]),
+                                              # float(jb["close"]))
             await _flush_journal_and_potential(session)
     except Exception:
         log.exception("on_candle_closed failed for %s %s", bingx_symbol, timeframe)
@@ -5264,17 +5381,18 @@ async def run_scan(
                         )
                         if created is not None:
                             result["new_setups"].append(created)
-                        if strategy == STRATEGY_4H:
-                            # Supply / Demand olcumu (03.11): 4H evreniyle ayni semboller, sinyal yok.
-                            from app import sd_scanner
-                            sd_scanner.evaluate_symbol(bingx_symbol, frames)
-                        elif strategy == STRATEGY_1D:
-                            from app import sd_scanner
-                            sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd1h")
-                            if is_w1_symbol(bingx_symbol):
-                                # 22.11 (kullanici): 15m S/D altcoinsiz -- 11.11'de 1D'ye altcoin eklenince bu yol onlari da
-                                # tariyordu (canli 15m yolu is_w1_symbol ile zaten eliyordu). Altcoin 15m: 141 islem +3.2R.
-                                sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd15m")
+                        # 29.11 (kullanici): S/D stratejisi komple kapatildi -- run_scan olcumu de yok.
+                        # if strategy == STRATEGY_4H:
+                            # # Supply / Demand olcumu (03.11): 4H evreniyle ayni semboller, sinyal yok.
+                            # from app import sd_scanner
+                            # sd_scanner.evaluate_symbol(bingx_symbol, frames)
+                        # elif strategy == STRATEGY_1D:
+                            # from app import sd_scanner
+                            # sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd1h")
+                            # if is_w1_symbol(bingx_symbol):
+                                # # 22.11 (kullanici): 15m S/D altcoinsiz -- 11.11'de 1D'ye altcoin eklenince bu yol onlari da
+                                # # tariyordu (canli 15m yolu is_w1_symbol ile zaten eliyordu). Altcoin 15m: 141 islem +3.2R.
+                                # sd_scanner.evaluate_symbol(bingx_symbol, frames, strategy="sd15m")
 
                         df_ltf = frames.get(cfg["ltf"])
                         display_symbol = to_display_symbol(bingx_symbol)

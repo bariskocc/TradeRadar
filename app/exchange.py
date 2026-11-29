@@ -552,6 +552,7 @@ async def fetch_ohlcv_deep(
         end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         cursor = end_ms - int(bars) * step_ms
         frames: list[pd.DataFrame] = []
+        partial_err = None   # veri geldikten SONRA hatali sayfa -> seri yarim (29.11)
         # Sonsuz donguye karsi tavan: her sayfa en az 1 mum ilerlemek zorunda.
         for _ in range(int(bars // 1000) + 3):
             if cursor >= end_ms:
@@ -562,6 +563,8 @@ async def fetch_ohlcv_deep(
                 # Veri geldikten sonra bos sayfa ya da HATA (hafta sonu duraklamasi 109415, IP siniri,
                 # ag): eskisi gibi dur -- hatali istegi tekrarlamak IP kilidini tetikler (`_error_frame`).
                 if frames or page.attrs.get("bingx_error") is not None:
+                    if frames and page.attrs.get("bingx_error") is not None:
+                        partial_err = page.attrs.get("bingx_error")
                     break
                 # Hatasiz bos ilk sayfa = pencere kontrat listelenmeden once. Eskiden burada da
                 # kiriliyordu ve HIC veri donmuyordu: 1W'nin 4400 saatlik ilk bootstrap'inda 6 aydan
@@ -580,8 +583,17 @@ async def fetch_ohlcv_deep(
     if not frames:
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
     df = pd.concat(frames)
-    df = df[~df.index.duplicated(keep="last")].sort_index()
-    return df.tail(int(bars))
+    df = df[~df.index.duplicated(keep="last")].sort_index().tail(int(bars))
+    if partial_err is not None:
+        # YARIM SERI (29.11, US100 26.11): sayfalar en eskiden yeniye cekiliyor; sonraki sayfa hata verince elde yalniz
+        # ESKI sayfalar kalir (seri gunler once biter). Cagiran bunu store'daki serinin YERINE yazmamali -- 26.11'de
+        # `_refresh_1d` yazdi, WS yeni mumlari ekledi, US100'un 1H/4H/1D serisinde 20.11-25.11 bosluk kaldi: bir gun
+        # boyunca yanlis 1D bias + bosluk boyunca "ardisik" C1/C2. Isaret: attrs["deep_partial"] + bingx_error.
+        df.attrs["deep_partial"] = True
+        df.attrs["bingx_error"] = partial_err
+        log.warning("Derin cekim yarim kaldi %s %s: %d mum, son %s (hata %s)",
+                    symbol, timeframe, len(df), df.index[-1], partial_err)
+    return df
 
 
 def get_all_symbols_flat() -> list[str]:
