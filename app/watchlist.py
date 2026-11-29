@@ -1383,17 +1383,32 @@ async def _p_stale_days(db: AsyncSession) -> Progress:
 
 
 async def _p_cluster_recheck(db: AsyncSession) -> Progress:
-    """Kume limitinin eledigi, islem acilabilir (RR >= 2), sonucu belli setup (hedef 60). Hepsi 4H kripto."""
+    """Kume limitinin eledigi, islem acilabilir (RR >= 2) KRIPTO setuplar -- TP once mi SL once mi (29.11, kullanici
+    kurali 24.10: TP = win + tp_before_entry, SL = loss, dolum fark etmez). Strateji bazinda: kiyas ayni stratejide butun
+    kapilari gecmis setuplar (`/eliminated` ile ayni hesap -- `eliminated._baseline` / `verdict`). Cubuk 4H (hedef 60);
+    1D notta (11.11'den beri, yilda birkac eleme -- cubuk olsa 4H'in tetigini bekletirdi)."""
+    from app import eliminated as el   # dongusel import yok; yalniz burada gerekiyor
+
     t = _journal_table()
-    rows = (await db.execute(select(t.c.outcome, t.c.rr).where(
-        t.c.best_stage == "cluster_limit", t.c.rr >= 2.0, t.c.outcome.in_(("win", "loss")),
-    ))).all()
-    note = f"{len(rows)} çözülmüş"
-    if rows:
-        w = sum(1 for o, _ in rows if o == "win")
-        total = sum((float(rr or 0) if o == "win" else -1.0) for o, rr in rows)
-        note += f" · {w} TP · R/işlem {total / len(rows):+.2f}"
-    return Progress(bars=[Bar("elenen RR ≥ 2 setup", len(rows), 60)], note=note)
+    parts: list[str] = []
+    n4 = 0
+    for tf in ("4h", "1d"):
+        rows = (await db.execute(select(t.c.outcome).where(
+            t.c.best_stage == "cluster_limit", t.c.strategy == tf, t.c.market_type == "crypto",
+            t.c.rr >= el.MIN_RR, t.c.outcome.in_(el.TP_FIRST + ("loss",)),
+        ))).all()
+        w = sum(1 for (o,) in rows if o in el.TP_FIRST)
+        l_ = len(rows) - w
+        bw, bl = el._base_counts(await el._baseline(db, tf, "crypto", 0, ""))
+        if tf == "4h":
+            n4 = w + l_
+        if not rows:
+            parts.append(f"{tf.upper()} 0 çözülmüş")
+            continue
+        v = el.VERDICT_META[el.verdict(w, l_, bw, bl, "cluster_limit")][0]
+        bwr = f"%{bw / (bw + bl) * 100:.0f}" if bw + bl else "—"
+        parts.append(f"{tf.upper()} {w} TP önce / {l_} SL önce (%{w / (w + l_) * 100:.0f}; kapıyı geçenler {bwr}) · {v}")
+    return Progress(bars=[Bar("4H elenen RR ≥ 2 kripto setup (TP/SL önce)", n4, 60)], note=" · ".join(parts))
 
 
 async def _p_bias_1h(db: AsyncSession) -> Progress:
@@ -3967,9 +3982,9 @@ ITEMS: list[WatchItem] = [
     WatchItem(
         key="cluster_recheck", status="open", started="01.10", onem=1,
         title="Küme limiti — işlem açılabilir setuplarda kazanan mı eliyor?",
-        trigger="60 çözülmüş elenen RR ≥ 2 setup: R/işlem ≥ +0.15 ve %90 alt sınır > 0 ise gevşetme önerisi; "
-                "aksi halde limit risk kontrolü olarak kalır",
-        measure="/setup-journal → best_stage = cluster_limit, rr ≥ 2 · düz TP/SL",
+        trigger="4H'te 60 çözülmüş elenen RR ≥ 2 kripto setup (TP önce mi SL önce mi; 29.11): TP önce oranı kapıları "
+                "geçenlerden ≥ 5 puan yüksek + p < 0.10 ise gevşetme önerisi (önce tek replay); aksi halde limit kalır",
+        measure="/eliminated?tf=4h&market=crypto&days=0 → 'Kume limiti' satırı (aynı hesap) · 1D notta",
         md="Küme limiti — işlem açılabilir setuplarda kazanan mı eliyor? (başladı 01.10.2026, ⏰ tetik: 60 çözülmüş setup)",
         progress_fn=_p_cluster_recheck,
     ),
