@@ -384,7 +384,8 @@ def _filter_rows(strategy: str) -> list[dict]:
         {"group": "Kapı", "label": "CISD'den sonra SL görülmemiş olmalı", "stage": "past_sl", "on": True},
         {"group": "Kapı", "label": "CRT %60 geçilmemiş olmalı", "stage": "invalidated",
          "on": bool(sc.REQUIRE_CRT_MID_INVALIDATION), "off_note": "Kapalı (10.09)"},
-        {"group": "Kapı", "label": f"Retest anında skor ≥ {lim['min']} (SMT dahil, 04.10)" + (f" · altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}" if strategy == "1d" else ""),
+        {"group": "Kapı", "label": f"Retest anında skor ≥ {lim['min']} (SMT dahil, 04.10)" + (f" · altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}" if strategy == "1d" else "")
+                  + (" — yalnız kayıt anında; WAITING / aktif sinyalde skor kilitli, düşen skor silmez (30.11)" if sc.SCORE_LOCK_ON_RECORD else ""),
          "stage": "missed_quality", "on": True},
         {"group": "Kapı", "label": "4H'te yalnız kripto sinyal açılır — FX / metal / endeks / petrol kapalı, yalnız ölçülür (29.11)",
          "stage": "market_off", "on": strategy == "4h" and not sc.D4_NON_CRYPTO_ENABLED,

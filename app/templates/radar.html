@@ -125,17 +125,20 @@
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">SMT</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap" title="HTF key level swept/touched by the purge (C2) candle">Key Level</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">C2</th>
-                                <th class="text-left font-semibold px-2 py-2 whitespace-nowrap" title="CRT mumunun (C1) açılış zamanı — TSİ; ipucunda purge (C2) mumu">Setup</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">IFVG</th>
+                                <th class="text-left font-semibold px-2 py-2 whitespace-nowrap" title="Girişin geldiği model (BPR / IFVG / CISD / MSS)">Model</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">Entry</th>
+                                <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">TP</th>
+                                <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">SL</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">RR</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">Status</th>
+                                <th class="text-left font-semibold px-2 py-2 whitespace-nowrap" title="CRT mumunun (C1) açılış zamanı — TSİ; ipucunda purge (C2) mumu">Setup</th>
                                 <th class="text-left font-semibold px-2 py-2 whitespace-nowrap">Updated</th>
                             </tr>
                             {% endif %}
                         </thead>
                         <tbody id="radar-body">
-                            <tr><td colspan="15" class="px-2 py-8 text-center text-gray-600">Loading...</td></tr>
+                            <tr><td colspan="18" class="px-2 py-8 text-center text-gray-600">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -309,7 +312,7 @@ async function loadRadar() {
         // Table
         const body = document.getElementById('radar-body');
         if (!data.symbols.length) {
-            body.innerHTML = '<tr><td colspan="15" class="px-2 py-8 text-center text-gray-600">' + (radarQuery.includes('market=') || radarQuery.includes('dir=') || radarQuery.includes('setups=') ? 'No symbol matches the filters.' : 'No scan yet (first scan starts ~15s after startup).') + '</td></tr>';
+            body.innerHTML = '<tr><td colspan="18" class="px-2 py-8 text-center text-gray-600">' + (radarQuery.includes('market=') || radarQuery.includes('dir=') || radarQuery.includes('setups=') ? 'No symbol matches the filters.' : 'No scan yet (first scan starts ~15s after startup).') + '</td></tr>';
         } else {
             body.innerHTML = data.symbols.map(s => {
                 const badge = COLOR_CLASSES[s.color] || COLOR_CLASSES.gray;
@@ -332,11 +335,14 @@ async function loadRadar() {
                     <td class="px-2 py-2 whitespace-nowrap">${smtBadge(s.smt)}</td>
                     <td class="px-2 py-2 whitespace-nowrap">${pdBadge(s.pd)}</td>
                     <td class="px-2 py-2 whitespace-nowrap">${c2Badge(s.c2_closed)}</td>
-                    <td class="px-2 py-2 text-gray-400 text-xs whitespace-nowrap"${s.purge_time ? ` title="Purge (C2) mumu: ${s.purge_time} TSİ"` : ''}>${s.crt_bar_time || '<span class="text-gray-600">-</span>'}</td>
                     <td class="px-2 py-2 whitespace-nowrap">${hideRr ? '<span class="text-gray-600">-</span>' : ifvgBadge(s.ifvg, s.bpr)}</td>
                     <td class="px-2 py-2 whitespace-nowrap">${hideRr ? '<span class="text-gray-600">-</span>' : modelBadge(s.model)}</td>
+                    <td class="px-2 py-2 text-white whitespace-nowrap">${!hideRr && s.entry ? s.entry : '<span class="text-gray-600">-</span>'}</td>
+                    <td class="px-2 py-2 text-green-400 whitespace-nowrap">${!hideRr && s.tp ? s.tp : '<span class="text-gray-600">-</span>'}</td>
+                    <td class="px-2 py-2 text-red-400 whitespace-nowrap">${!hideRr && s.sl ? s.sl : '<span class="text-gray-600">-</span>'}</td>
                     <td class="px-2 py-2 text-gray-300 whitespace-nowrap">${rr}</td>
                     <td class="px-2 py-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded text-[11px] font-medium ${badge}">${s.label}</span></td>
+                    <td class="px-2 py-2 text-gray-400 text-xs whitespace-nowrap"${s.purge_time ? ` title="Purge (C2) mumu: ${s.purge_time} TSİ"` : ''}>${s.crt_bar_time || '<span class="text-gray-600">-</span>'}</td>
                     <td class="px-2 py-2 text-gray-500 text-xs whitespace-nowrap">${s.updated_at || '-'}</td>
                 </tr>`;
             }).join('');

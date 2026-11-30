@@ -3571,7 +3571,11 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_tight_stop_tf("1w"),
     ),
     WatchItem(
-        key="missed_quality", status="open", started="21.09", onem=0,
+        key="missed_quality", status="done", started="21.09", onem=0,
+        result="(30.11) Kullanıcı kararı: kayıtlı (WAITING / aktif) sinyal skor düşüşüyle silinmez — skor kilidi "
+               "(SCORE_LOCK_ON_RECORD); retest skoru yalnız yeni kaydın geçmiş dolumunda bakılır. Vaka BTC 1D LONG 29.11 "
+               "(skor 6 → 5, C2 dönüşü mum içinde %56 → %36). 01.10–30.11 skorla silinen WAITING sinyallerin dolanları "
+               "toplam ~+1R (nötr) — silme bir şey kazandırmıyordu.",
         title="Retest skor kapısı — kazanan mı eliyor?",
         trigger="her C2 zamanlama diliminde 30 çözülmüş elenen setup (RR ≥ 2, 4H/1D/1W; 01.10'da 20 → 30/dilim)",
         measure="python scripts/missed_quality_stat.py",

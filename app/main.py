@@ -291,6 +291,31 @@ def _score_max_for(tf, score=None) -> int:
 
 
 templates.env.globals["score_max_for"] = _score_max_for
+
+
+def _score_tone(score, smax) -> str:
+    """Skor rengi (30.11, kullanici: "hepsi yesil, 6/10 turuncu olsun"): tavana orana gore kademe --
+    tavan mor, >= %80 yesil, >= %70 sari, >= %60 turuncu, alti gri. 4H/1D/1W (tavan 10): 6 turuncu,
+    7 sari, 8-9 yesil, 10 mor. Eski 11'lik kayitlar ayni oranla okunur. Siniflar `_score_macros.html`'de."""
+    try:
+        n, m = float(score), float(smax)
+    except (TypeError, ValueError):
+        return "gray"
+    if m <= 0:
+        return "gray"
+    if n >= m:
+        return "purple"
+    r = n / m
+    if r >= 0.8:
+        return "green"
+    if r >= 0.7:
+        return "yellow"
+    if r >= 0.6:
+        return "orange"
+    return "gray"
+
+
+templates.env.globals["score_tone"] = _score_tone
 templates.env.globals["fmt_money"] = paper.fmt_money
 templates.env.globals["trade_session"] = trading_session
 

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import '_session_macros.html' as sess %}
+{% from '_score_macros.html' import score_text, score_bg %}
 
 {% block title %}TradeRadar - {{ page_title }}{% endblock %}
 
@@ -261,10 +262,10 @@
                                 {% set pct = ((score_n / smax) * 100)|int %}
                                 <div class="flex items-center gap-1.5 min-w-[88px]">
                                     <div class="flex-1 h-2 rounded-full bg-dark-600 overflow-hidden">
-                                        <div class="h-full rounded-full {% if score_n >= smax %}bg-accent-purple{% elif score_n >= min_score_for(signal.timeframe) %}bg-green-400{% elif score_n >= 4 %}bg-orange-400{% else %}bg-gray-400{% endif %}"
+                                        <div class="h-full rounded-full {{ score_bg(score_n, smax) }}"
                                              style="width: {{ pct }}%"></div>
                                     </div>
-                                    <span class="text-xs font-bold whitespace-nowrap {% if score_n >= smax %}text-accent-purple{% elif score_n >= min_score_for(signal.timeframe) %}text-green-400{% elif score_n >= 4 %}text-orange-400{% else %}text-gray-400{% endif %}">
+                                    <span class="text-xs font-bold whitespace-nowrap {{ score_text(score_n, smax) }}">
                                         {{ score_n }}/{{ smax }}
                                     </span>
                                     {% if score_n >= smax %}

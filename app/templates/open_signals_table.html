@@ -1,3 +1,4 @@
+{% from '_score_macros.html' import score_text %}
 {# Open Signals panosu. Sayfa ilk yuklemede include eder; /open-signals/table 30 sn'de bir ayni parcayi yeniden verir. #}
 {# Bugunun kalan haberleri (app/news.py, 30.09): ForexFactory kirmizi/turuncu; gecmis haber ve yarin yok,
    telefonda gizli (kullanici istegi 30.09 — bildirimler Telegram'dan geliyor). #}
@@ -156,7 +157,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-[11px] text-gray-400">
             {% if s.bias_score is not none %}{% set score_n = s.bias_score|int %}{% set smax = score_max_for(s.timeframe, score_n) %}
-            <span class="font-bold {% if score_n >= smax %}text-accent-purple{% elif score_n >= min_score_for(s.timeframe) %}text-green-400{% else %}text-orange-400{% endif %}">{{ score_n }}/{{ smax }}</span>{% endif %}
+            <span class="font-bold {{ score_text(score_n, smax) }}">{{ score_n }}/{{ smax }}</span>{% endif %}
             <span>{{ (s.entry_model or 'cisd')|upper }}</span>
             {% if shown_smt(s) %}<span class="text-accent-purple">SMT {{ fmt_ui_symbol(s.smt_pair) }}</span>{% endif %}
             {% if s.pd_array %}<span class="text-accent-blue">Key level {{ s.pd_array }}</span>{% endif %}
@@ -248,7 +249,7 @@
                 <td class="px-2 py-2 whitespace-nowrap">
                     {% if s.bias_score is not none %}
                     {% set score_n = s.bias_score|int %}{% set smax = score_max_for(s.timeframe, score_n) %}
-                    <span class="text-xs font-bold {% if score_n >= smax %}text-accent-purple{% elif score_n >= min_score_for(s.timeframe) %}text-green-400{% else %}text-orange-400{% endif %}">{{ score_n }}/{{ smax }}</span>
+                    <span class="text-xs font-bold {{ score_text(score_n, smax) }}">{{ score_n }}/{{ smax }}</span>
                     {% if score_n >= smax %}<span class="ml-1 inline-flex px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-accent-purple/15 text-accent-purple">Premium</span>{% endif %}
                     {% else %}
                     <span class="text-gray-600 text-xs">-</span>

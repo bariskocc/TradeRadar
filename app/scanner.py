@@ -873,6 +873,39 @@ _STICKY_LOADED = False
 # Engellenen setup her LTF kapanisinda yeniden degerlendiriliyor; log satiri anahtar basina bir kez yazilir.
 _STICKY_LOGGED: set[tuple] = set()
 
+# Skor kilidi (30.11, kullanici karari: "surekli skor degisiyor, skor dustu deyip islemlere girmiyor"): sinyal
+# WAITING (duyurulmus emir) ya da aktif olduktan sonra skor kapilari onu silmez -- `low_quality`, sinir skor
+# kapisi, dolum anindaki skor (`missed_quality`) ve VOID FILL kayitli sinyale uygulanmaz; skor kayittaki haliyle
+# kalir. Neden: 1D'de C2 gun boyu acik, skor mum icinde oynuyor (donus %, renk, fitil). BTC 1D 29.11: 21:40 TSI
+# skor 6 (guclu C2 donusu %56 +1) ile WAITING, 23:00'te donus %36 -> skor 5 -> silindi, fiyat 00:00'da girise
+# dokundu. 01.10-30.11 Journal: skor dususuyle silinen 42 WAITING sinyalin dolanlari toplam ~+1R (notr) -- silme
+# bir sey kazandirmiyordu. Diger kapilar (bias, SL/TP, near_tp, CRT bozuldu, likidite...) aynen calisir;
+# `pending_cisd` (duyurulmamis) eski kuralda. False yapmak eski davranisi geri getirir.
+SCORE_LOCK_ON_RECORD = True
+_SCORE_LOCK_LOGGED: set[tuple] = set()
+
+
+def _score_locked(sig, setup) -> bool:
+    """Kayitli sinyal ayni CRT'nin WAITING / aktif kaydiysa skor kapilari ona uygulanmaz."""
+    if not SCORE_LOCK_ON_RECORD or sig is None or setup is None:
+        return False
+    if sig.status not in (WAITING_STATUS, "active"):
+        return False
+    if (sig.direction or "").upper() != (setup.direction or "").upper():
+        return False
+    if sig.purge_time is None or setup.purge_time is None:
+        return False
+    return _as_utc(sig.purge_time) == _as_utc(setup.purge_time)
+
+
+def _log_score_lock(sig, setup, strategy: str | None, score, min_score) -> None:
+    key = _sticky_key(strategy, setup.symbol, setup.direction, setup.purge_time)
+    if key in _SCORE_LOCK_LOGGED:
+        return
+    _SCORE_LOCK_LOGGED.add(key)
+    log.info("SCORE LOCK: %s %s skor %s (< %s) ama sinyal kayitli (%s, skor %s) -- silinmez.",
+             setup.symbol, setup.direction, score, min_score, sig.status, sig.bias_score)
+
 
 def _sticky_key(strategy: str | None, symbol: str | None, direction: str | None, purge_time) -> tuple:
     return (strategy or STRATEGY_4H, symbol, (direction or "").upper(), _as_naive(purge_time))
@@ -1827,7 +1860,9 @@ def _apply_signal_levels(
     sig.direction = setup.direction
     sig.purge_type = setup.purge_type
     sig.bias = setup.bias
-    sig.bias_score = setup.bias_score
+    # Skor kilidi (30.11): WAITING / aktif kaydin skoru kayittaki haliyle kalir (mum ici oynama gosterilmez).
+    if not (SCORE_LOCK_ON_RECORD and sig.status in (WAITING_STATUS, "active") and sig.bias_score is not None):
+        sig.bias_score = setup.bias_score
     sig.key_level_high = setup.key_level_high
     sig.key_level_low = setup.key_level_low
     sig.crt_bar_time = setup.crt_bar_time
@@ -3470,7 +3505,10 @@ async def _detect_and_create_waiting_locked(
         return None
 
     min_score = _min_score_for(cfg, strategy, bingx_symbol)   # 22.11: 1D altcoin 7
-    if int(setup.bias_score or 0) < min_score:
+    score_locked = _score_locked(existing_pending, setup)     # 30.11: WAITING sinyal skordan silinmez
+    if int(setup.bias_score or 0) < min_score and score_locked:
+        _log_score_lock(existing_pending, setup, strategy, setup.bias_score, min_score)
+    if int(setup.bias_score or 0) < min_score and not score_locked:
         if existing_pending is not None:
             await _delete_pending(session, existing_pending, "low_quality")
         _radar("low_quality", direction=setup.direction,
@@ -3496,6 +3534,8 @@ async def _detect_and_create_waiting_locked(
         and open_sig.status == "active"
         and open_sig.entry_filled_time is not None
         and existing_pending is None
+        # Skor kilidi (30.11): kayitli aktif islem dolum anindaki skordan silinmez.
+        and not SCORE_LOCK_ON_RECORD
         # Kismi kar alinmis islem silinmez (02.10, kullanici karari): Telegram'a
         # aktif + kismi kar gitmis, kasaya R girmis bir islemi sessizce yok ediyordu.
         and open_sig.partial_time is None
@@ -3687,7 +3727,9 @@ async def _detect_and_create_waiting_locked(
         # Likidite supurmesi CISD'yi yeni uca tasidi: CISD kalemi gercek onay mumundan (29.10, 4H).
         _apply_cisd_item(setup, _cisd_features(cisd, df_ltf, setup.direction).get("cisd_disp"), strategy,
                          int(cfg.get("max_score", MAX_QUALITY_SCORE)))
-        if int(setup.bias_score or 0) < min_score:
+        if int(setup.bias_score or 0) < min_score and _score_locked(existing_pending, setup):
+            _log_score_lock(existing_pending, setup, strategy, setup.bias_score, min_score)
+        elif int(setup.bias_score or 0) < min_score:
             if existing_pending is not None:
                 await _delete_pending(session, existing_pending, "low_quality")
             _radar("low_quality", direction=setup.direction,
@@ -3762,7 +3804,7 @@ async def _detect_and_create_waiting_locked(
         await _gated("low_rr")
         return None
 
-    if not _score7_strict_ok(setup, cisd, cfg):
+    if not _score7_strict_ok(setup, cisd, cfg) and not _score_locked(existing_pending, setup):
         if existing_pending is not None:
             await _delete_pending(session, existing_pending, "score7_gate")
         _radar("low_quality", reason="score7", direction=setup.direction,
@@ -3940,7 +3982,8 @@ async def _detect_and_create_waiting_locked(
         return None
 
     if cisd.confirmed:
-        if fill_ts is not None:
+        # Skor kilidi (30.11): kayitli WAITING sinyalin dolumu skordan iptal edilmez.
+        if fill_ts is not None and not _score_locked(existing_pending, setup):
             q_at_fill = await _cpu(
                 _quality_score_asof,
                 df_htf, df_ltf, df_1d, setup.symbol, market, strategy,
