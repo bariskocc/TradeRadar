@@ -19,6 +19,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from app import session as _fx_session   # 30.11: Pazartesi FX C2 penceresi (ltf_c2_start)
+
 log = logging.getLogger(__name__)
 
 MIN_RANGE_ATR_RATIO = 0.4
@@ -1823,6 +1825,7 @@ def ltf_liquidity_beyond(df_ltf: Optional[pd.DataFrame], direction: str, crt_bar
     c1 = _as_utc_ts(crt_bar_time)
     c2 = _as_utc_ts(purge_time)
     c2_end = c2 + pd.Timedelta(hours=c2_hours)
+    c2 = _fx_session.ltf_c2_start(c2, c2_hours)   # 30.11: Pazartesi FX C2'si Pazar acilis oncesi barlardan baslar
     seg = df_ltf[(df_ltf.index >= c1 - pd.Timedelta(hours=htf_hours * LTF_LIQ_PRE_BARS)) & (df_ltf.index < c2_end)]
     if len(seg) < 2 * LTF_LIQ_K + 1:
         return []
@@ -2067,7 +2070,7 @@ def _sweep_extreme_iloc(work: pd.DataFrame, direction: str, purge_ts, c2_hours: 
     sonra olabilir); bulunamazsa ya da verilmemisse C2 penceresindeki (kapanmis LTF mumlari) uc mumu."""
     if purge_ts is None or work is None or work.empty:
         return None
-    p0 = int(work.index.searchsorted(purge_ts, side="left"))
+    p0 = int(work.index.searchsorted(_fx_session.ltf_c2_start(purge_ts, c2_hours), side="left"))   # 30.11
     if p0 >= len(work):
         return None
     lows = work["low"].values
@@ -2163,7 +2166,8 @@ def detect_ltf_ifvgs(
     )
     min_gap = MIN_IFVG_GAP_RANGE_FRAC * _avg_range if _avg_range > 0 else 0.0
     start_i = 1
-    anchor_ts = purge_ts if IFVG_FVG_FROM_C2 else crt_ts
+    c2_start = _fx_session.ltf_c2_start(purge_ts, c2_hours)   # 30.11: Pazartesi FX C2'si (bkz. session.ltf_c2_start)
+    anchor_ts = c2_start if IFVG_FVG_FROM_C2 else crt_ts
     if anchor_ts is not None:
         # Sol mum C2 (eski kural: CRT) baslangicindan once olmasin (3'lu FVG).
         start_i = max(1, int(work.index.searchsorted(anchor_ts, side="left")) + 1)
@@ -2190,7 +2194,7 @@ def detect_ltf_ifvgs(
             continue  # gurultu: gercek displacement yok
         if REQUIRE_IFVG_MID_IN_C1 and not _ifvg_mid_inside_crt(z_lo, z_hi, crt_low, crt_high):
             continue
-        invert_from = max(i + 2, int(work.index.searchsorted(purge_ts, side="right")))
+        invert_from = max(i + 2, int(work.index.searchsorted(c2_start, side="right")))
         inverted_k: Optional[int] = None
         for k in range(invert_from, n):
             c = float(work.iloc[k]["close"])
@@ -2481,6 +2485,8 @@ def _first_swept_side(
     try:
         start = df_htf.index[j]
         end = df_htf.index[j + 1] if j + 1 < len(df_htf) else None
+        if j > 0 and (start - df_htf.index[j - 1]) >= pd.Timedelta(hours=20):
+            start = _fx_session.ltf_c2_start(start, 24.0)   # 30.11: Pazartesi FX C2'si (session.ltf_c2_start)
         ltf = df_ltf if df_ltf.index.is_monotonic_increasing else df_ltf.sort_index()
         if ltf.index[0] > start:
             return None
@@ -3020,6 +3026,7 @@ def _c2_extreme_iloc(
         return None
     start = _as_utc_ts(purge_time)
     end = start + pd.Timedelta(hours=c2_hours)
+    start = _fx_session.ltf_c2_start(start, c2_hours)   # 30.11: Pazartesi FX C2'si Pazar acilis oncesi barlardan
     seg = work[(work.index >= start) & ((work.index < end) | extend)]
     if seg.empty:
         return None

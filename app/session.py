@@ -57,6 +57,13 @@ NY = ZoneInfo("America/New_York")
 SESSION_HOUR = 17       # spot FX: 17:00 NY (interbank konvansiyonu)
 CME_SESSION_HOUR = 18   # CME urunleri: 18:00 NY = 17:00 Chicago
 
+# 30.11 (kullanici: "BingX'e uysun"; GBPJPY 1D 08.11): BingX spot FX'i Pazar 17:00 NY'den ONCE acar -- ilk bar
+# 18:00-19:00 UTC (kisin 13:00-14:00 NY, yazin 15:00 NY), hacim hafta ici saatin %30-120'si. Motor bu barlari olu
+# sayip atiyordu; 08.11 20:00-21:00 UTC barlari Cuma dibini supurmustu, motor gormedi (LONG yerine SHORT CRT).
+# True: spot FX'te Pazar barlari canli; 1D'de haftanin ilk gunune (Pazar 17:00 NY etiketli Pazartesi seansi) yazilir,
+# 4H'te kendi kovasinda (Pazar 13:00 NY). CME grubu degismez (BingX 7/24 isletiyor, gercek acilis 18:00 NY'de).
+FX_SUNDAY_EARLY_OPEN = True
+
 # CME'de listelenen sembollerin market'leri (bkz. app/exchange.py SYMBOLS_BY_MARKET).
 CME_MARKETS = ("metal", "index", "oil")
 
@@ -99,7 +106,8 @@ def _is_dead_ny(ts_ny: pd.Timestamp, open_hour: int = SESSION_HOUR) -> bool:
     if dow == 5:                                   # Cumartesi tam gun
         return True
     if dow == 6 and ts_ny.hour < open_hour:        # Pazar acilis oncesi
-        return True
+        # 30.11: spot FX'te BingX'in Pazar barlari canli (FX_SUNDAY_EARLY_OPEN); CME'de olu kalir.
+        return not (FX_SUNDAY_EARLY_OPEN and open_hour == SESSION_HOUR)
     return False
 
 
@@ -120,10 +128,11 @@ def drop_dead_session(df: pd.DataFrame, symbol: str | None = None) -> pd.DataFra
     ny = idx.tz_convert(NY)
     dow = ny.dayofweek
     hour = ny.hour
+    sunday_dead = not (FX_SUNDAY_EARLY_OPEN and open_hour == SESSION_HOUR)   # 30.11, _is_dead_ny ile ayni kural
     dead = (
         ((dow == 4) & (hour >= SESSION_HOUR))
         | (dow == 5)
-        | ((dow == 6) & (hour < open_hour))
+        | ((dow == 6) & (hour < open_hour) & sunday_dead)
     )
     out = df.loc[~dead]
     return out
@@ -187,6 +196,15 @@ def _local_anchor(local, timeframe: str, open_hour: int):
     shifted = local - pd.Timedelta(hours=open_hour)
     anchor = shifted.normalize() if timeframe == "1d" else shifted.floor(timeframe)
     anchor = anchor + pd.Timedelta(hours=open_hour)
+    if timeframe == "1d":
+        # 30.11: Pazar acilis oncesi bar (FX_SUNDAY_EARLY_OPEN) Cumartesi seans gunune degil haftanin ilk gunune
+        # (Pazar open_hour etiketli kova) yazilir. Olu sayilan barlar (CME) zaten elendigi icin onlara etkisi yok.
+        if isinstance(local, pd.DatetimeIndex):
+            pre = (local.dayofweek == 6) & (local.hour < open_hour)
+            if pre.any():
+                anchor = anchor.where(~pre, local.normalize() + pd.Timedelta(hours=open_hour))
+        elif local.dayofweek == 6 and local.hour < open_hour:
+            anchor = local.normalize() + pd.Timedelta(hours=open_hour)
     if isinstance(anchor, pd.DatetimeIndex):
         amb = np.ones(len(anchor), dtype=bool)
         return anchor.tz_localize(NY, ambiguous=amb, nonexistent="shift_forward").tz_convert("UTC")
@@ -199,6 +217,28 @@ def bucket_start(ts, timeframe: str, symbol: str | None = None) -> pd.Timestamp:
     if t.tzinfo is None:
         t = t.tz_localize("UTC")
     return _local_anchor(t.tz_convert(NY).tz_localize(None), timeframe, session_hour(symbol))
+
+
+def ltf_c2_start(purge_time, c2_hours: float | None):
+    """C2 mumunun LTF penceresinin BASI (UTC). 30.11: spot FX'in Pazartesi 1D (ve 1W) mumu Pazar 17:00 NY etiketli ama
+    Pazar acilis oncesi BingX barlarini da icerir (FX_SUNDAY_EARLY_OPEN) -> pencere haftanin kapanisindan (Cuma 17:00
+    NY; arada bar yok) baslar, yoksa C2'nin o barlardaki ucu (GBPJPY 08.11 dibi) LTF'de gorunmez. Diger her mumda etiket.
+    Sembol bilinmeden calisir: etiket Pazar 17:00 NY + C2 >= 1 gun yalniz FX seans mumunda olur (kripto 00:00 UTC
+    etiketli, CME 18:00 NY, 4H'te acilis oncesi barlar ayri kovada). Bitis her zaman etiket + c2_hours (degismez)."""
+    t = pd.Timestamp(purge_time)
+    t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+    if not FX_SUNDAY_EARLY_OPEN or c2_hours is None or float(c2_hours) < 24:
+        return t
+    ny = t.tz_convert(NY)
+    if ny.dayofweek == 6 and ny.hour == SESSION_HOUR and ny.minute == 0:
+        return last_week_close(t - pd.Timedelta(minutes=1))
+    return t
+
+
+def bucket_starts(idx, timeframe: str, symbol: str | None = None) -> pd.DatetimeIndex:
+    """`bucket_start`'in vektor hali (30.11): her bar basinin seans-hizali kova basi (UTC)."""
+    u = _as_utc_index(idx)
+    return _local_anchor(u.tz_convert(NY).tz_localize(None), timeframe, session_hour(symbol))
 
 
 def resample_from_1h(df1h: pd.DataFrame, timeframe: str,

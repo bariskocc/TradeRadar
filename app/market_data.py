@@ -328,9 +328,15 @@ class BingXMarketData:
         recent = df1h.iloc[-_FORMING_TAIL:]
         for tf in ("4h", "1d"):
             start = fx_session.bucket_start(last_ts, tf, symbol)
-            # Kova basi son mumlarin icindeyse yalniz onlara bak; degilse (veri boslugu) tum seri.
-            src = recent if recent.index[0] <= start else df1h
-            bars = fx_session.drop_dead_session(src[src.index >= start], symbol)
+            # 30.11: kovanin uyeleri etiketten ONCE baslayabilir (Pazar acilis oncesi FX barlari Pazartesi 1D'sine
+            # yazilir) -- "index >= start" onlari dusururdu. Uyelik bar basina kova atamasiyla; pencerenin ilk bari
+            # da bu kovadaysa kova pencereden once basliyor olabilir -> tum seri.
+            src = recent
+            b = fx_session.bucket_starts(src.index, tf, symbol)
+            if len(b) and b[0] == start:
+                src = df1h
+                b = fx_session.bucket_starts(src.index, tf, symbol)
+            bars = fx_session.drop_dead_session(src[b == start], symbol)
             if bars.empty:
                 continue
             row = {

@@ -790,6 +790,8 @@ def _liq_sweep_state(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str
     level = min(levels) if setup.direction == "LONG" else max(levels)
     start = pd.Timestamp(setup.purge_time)
     start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+    # 30.11: Pazartesi FX C2'si Pazar acilis oncesi barlardan baslar (session.ltf_c2_start)
+    start = fx_session.ltf_c2_start(start, float(STRATEGY_CFG.get(strategy, {}).get("c2_hours", 4.0)))
     seg = df_ltf[df_ltf.index >= start]
     if seg.empty:
         return {"level": float(level), "swept": False, "ext": None}
