@@ -196,6 +196,12 @@ LIQ_NEAR_MAX_ATR = 0.10
 # kucuk deger; 0.5 cok setup'i bekletir. Veri karari desteklemiyordu (4H/15m 62 setup: <= 0.25 %60 vs taban %55).
 LTF_LIQ_SWEEP_ENABLED = True
 LTF_LIQ_NEAR_MAX_ATR = 0.25
+# 01.12 (kullanici karari, "cok az sinyal"): LTF kismi 1D'de KAPALI -- Journal 1D 13.11-30.11: esigi gecen (skor, RR >= 2,
+# bias ters degil) liq_unswept setuplarin neredeyse hepsini LTF kismi eliyordu, 11/11 TP once (2 dolup TP, SL yok). HTF kismi
+# (LIQ_NEAR_MAX_ATR) 1D'de surer. Olcum surer: `ltf_liq_atr` her stratejide yazilir, kapiya yalniz burada sayilir.
+# 01.12 (ayni gun, kullanici): 4H'te de KAPALI -- LTF kismi hicbir stratejide kapi degil (1W zaten kapali); HTF kismi
+# 4H/1D'de surer. Geri acmak: TF'leri buraya ekle.
+LTF_LIQ_SWEEP_TFS = frozenset()
 
 # Dolmadan TP'ye yaklasma (28.10, kullanici karari "garanti olsun"): bekleyen sinyalde fiyat girise donmeden ONCE
 # giris -> TP yolunun bu kesrini gorduyse firsat kacmis sayilir -- sinyal acilmaz / bekleyen silinir (Journal
@@ -784,7 +790,8 @@ def _liq_sweep_state(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str
         near = [lv for lv in ltf if abs(lv - float(setup.purge_extreme)) <= LTF_LIQ_NEAR_MAX_ATR * atr]
         if near and isinstance(setup.score_features, dict):
             setup.score_features["ltf_liq_atr"] = round(abs(near[-1] - float(setup.purge_extreme)) / atr, 4)
-        levels += near
+        if strategy in LTF_LIQ_SWEEP_TFS:   # 01.12: 1D'de yalniz olcum
+            levels += near
     if not levels:
         return None
     level = min(levels) if setup.direction == "LONG" else max(levels)

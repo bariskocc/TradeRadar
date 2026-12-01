@@ -199,6 +199,79 @@ async def _p_reclaim_4h(db: AsyncSession) -> Progress:
                     note=f"+1 ile geçen: {_s(add)} | diğer 29.11+ 4H: {_s(rest)}")
 
 
+RULES_0112_SINCE = datetime(2026, 12, 1)   # 01.12: 4H C1 govde filtresi + 1D LTF likidite kapisi kapandi
+
+
+async def _signals_split_by_feature(db: AsyncSession, tf: str, in_group) -> tuple[list, list, int, int]:
+    """01.12 kurallari: kuraldan sonra ACILAN `tf` sinyalleri, Journal ozelligine (`features_at_levels`, yoksa
+    `features`) gore iki gruba. Doner: (grup R'leri, diger R'leri) -- yalniz DOLUP KAPANAN islemler, dolum bazli R
+    (kullanici: kural geri acma karari dolum bazli R ile) -- ve acilan sinyal sayilari (grup, diger)."""
+    rows = (await db.execute(
+        select(Signal.rr_value, Signal.closed_at, Signal.entry_filled_time,
+               SetupJournal.features_at_levels, SetupJournal.features).select_from(Signal).join(
+            SetupJournal, and_(SetupJournal.strategy == Signal.timeframe, SetupJournal.symbol == Signal.symbol,
+                               SetupJournal.direction == Signal.direction, SetupJournal.purge_time == Signal.purge_time),
+            isouter=True,
+        ).where(Signal.timeframe == tf, Signal.created_at >= RULES_0112_SINCE)
+    )).all()
+    grp, rest, n_grp, n_rest = [], [], 0, 0
+    for r in rows:
+        fe: dict = {}
+        for raw in (r.features_at_levels, r.features):
+            try:
+                fe = json.loads(raw) if raw else {}
+            except ValueError:
+                fe = {}
+            if fe:
+                break
+        g = bool(in_group(fe))
+        if g:
+            n_grp += 1
+        else:
+            n_rest += 1
+        if r.closed_at is not None and r.entry_filled_time is not None:
+            (grp if g else rest).append(float(r.rr_value or 0))
+    return grp, rest, n_grp, n_rest
+
+
+def _r_line(v: list) -> str:
+    if not v:
+        return "kapanan yok"
+    w = sum(1 for x in v if x > 0.05)
+    l_ = sum(1 for x in v if x < -0.05)
+    return f"{len(v)} işlem · {w}W/{l_}L/{len(v) - w - l_}BE · R/işlem {sum(v) / len(v):+.2f}"
+
+
+async def _p_c1_weak_off(db: AsyncSession) -> Progress:
+    """01.12: 4H C1 govde filtresi kapandi. Zayif C1'li (c1_body_frac < C1_MIN_BODY_FRAC) 4H sinyaller vs digerleri."""
+    from app.crt_engine import C1_MIN_BODY_FRAC
+
+    def weak(fe):
+        v = fe.get("c1_body_frac")
+        return v is not None and float(v) < C1_MIN_BODY_FRAC
+    grp, rest, ng, nr = await _signals_split_by_feature(db, "4h", weak)
+    return Progress(bars=[Bar("zayıf C1'li dolup kapanan 4H işlem", len(grp), 30)],
+                    note=f"01.12+ açılan 4H sinyal: zayıf C1 {ng} · diğer {nr} | dolum bazlı — zayıf C1: {_r_line(grp)} · "
+                         f"diğer: {_r_line(rest)}")
+
+
+async def _p_ltf_liq_1d_off(db: AsyncSession) -> Progress:
+    """01.12: LTF likidite kapisi kapandi (once 1D, ayni gun 4H). C2 ucunun yakininda alinmamis LTF swing'i olan (eski
+    kural eleyecekti; HTF likidite yakin degil) sinyaller vs digerleri, strateji bazinda (4H yalniz kripto acar)."""
+    from app.scanner import LIQ_NEAR_MAX_ATR
+
+    def ltf_only(fe):
+        h = fe.get("liq_beyond_atr")
+        return fe.get("ltf_liq_atr") is not None and (h is None or float(h) > LIQ_NEAR_MAX_ATR)
+    bars, notes = [], []
+    for tf, target in (("4h", 30), ("1d", 20)):
+        grp, rest, ng, nr = await _signals_split_by_feature(db, tf, ltf_only)
+        bars.append(Bar(f"{tf.upper()}: LTF likiditesi alınmamış, dolup kapanan işlem", len(grp), target))
+        notes.append(f"{tf.upper()} — açılan: LTF yakın {ng} · diğer {nr}; dolum bazlı LTF yakın: {_r_line(grp)} · "
+                     f"diğer: {_r_line(rest)}")
+    return Progress(bars=bars, note=" | ".join(notes))
+
+
 PARTIAL_OFF_SINCE = datetime(2026, 11, 22)   # 22.11: 4H/1D kismi kar kapandi (scanner STRATEGY_CFG)
 
 
@@ -1327,12 +1400,17 @@ async def _p_liq_sweep(db: AsyncSession) -> Progress:
     """28.10 (kullanici karari): yakin asil likidite alinmadan giris yok. Iki sayi: kapida bekleyip (best_stage =
     liq_unswept) sonuclanan setup -- elenenler TP'ye mi gidiyor -- ve supurmeden sonra acilan 4H sinyal (Journal
     pre_c2.why = liq_sweep; 1D/1W sinyalde zaten why=signal ile dondurulur)."""
+    from app.scanner import LIQ_NEAR_MAX_ATR
     t = _journal_table()
+    # 01.12: LTF kismi kapandi -- yalniz HTF likiditesinden elenenler (features.liq_beyond_atr <= LIQ_NEAR_MAX_ATR;
+    # eliminated._ltf_liq_cond'un tersi), LTF kaynakli eski satirlar sayilmaz.
+    h = func.json_extract(t.c.features, "$.liq_beyond_atr")
     n_gate = await db.scalar(select(func.count()).select_from(t).where(
-        t.c.best_stage == "liq_unswept", t.c.outcome.in_(("win", "loss", "tp_before_entry")))) or 0
+        t.c.best_stage == "liq_unswept", h.is_not(None), h <= LIQ_NEAR_MAX_ATR,
+        t.c.outcome.in_(("win", "loss", "tp_before_entry")))) or 0
     n_sig = await db.scalar(select(func.count()).select_from(t).where(
         func.json_extract(t.c.pre_c2, "$.why") == "liq_sweep")) or 0
-    return Progress(bars=[Bar("kapıda kalıp sonuçlanan setup (likidite hiç alınmadı)", n_gate, 30),
+    return Progress(bars=[Bar("HTF likiditesinde kalıp sonuçlanan setup (likidite hiç alınmadı)", n_gate, 30),
                           Bar("süpürmeden sonra açılan 4H sinyal", n_sig, 10)],
                     note="log SKIPPED (LIQ UNSWEPT) / LIQ SWEPT · radar liq_unswept · /eliminated")
 
@@ -3337,7 +3415,7 @@ ITEMS: list[WatchItem] = [
                 "fitilli grup ≥ 0.3 R/setup kötüyse hard filtre, 0.15–0.3 → puan sorusu 'Skor tablosu yeni adaylar'da (21.10), < 0.15 ise değişiklik yok "
                 "(önce tek replay). 21.10: H1 (aynı renk) kapandı — fark yok, filtre geri gelmiyor",
         measure="python scripts/c1_shape_stat.py · setup_journal.features.c1_same_color / c1_body_frac / c1_tp_wick_frac"
-                " · 30.09: 4H'te C1 gövdesi < %30 filtrelendi (c1_weak, kullanıcı kararı)",
+                " · 30.09: 4H'te C1 gövdesi < %30 filtrelendi (c1_weak, kullanıcı kararı) — 01.12'de kaldırıldı",
         md="C1'in şekli — fitil tepesine TP (başladı 29.09.2026; aynı renk kapandı 21.10, ⏰ tetik: fitilli grupta 100)",
         result="(28.10) H2 TP fitili de kapandı: filtre yok — fitilli 119 / kısa 557 (RR ≥ 2) kötülük +0.11 R/setup (p 0.28, "
                "yarılar +0.09 / +0.14); TP önce mi ölçüsünde fitilli daha iyi (%52 / %48). İşaret yalnız 1D'de (n 36) → puan "
@@ -3345,7 +3423,29 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_c1_shape,
     ),
     WatchItem(
-        key="c1_weak", status="open", started="29.11", onem=1,
+        key="c1_weak_off", status="open", started="01.12", onem=1,
+        title="4H C1 gövde filtresi kapandı — zayıf C1'li sinyaller tuttu mu?",
+        trigger="zayıf C1'li (gövde < %30) 30 dolup kapanan 4H işlem: dolum bazlı R/işlem diğer 4H işlemlerden ≥ 0.3 kötüyse "
+                "VE iki yarıda aynı yön → filtreyi geri açmayı kullanıcıya öner; aksi halde kapalı kalır, madde kapanır",
+        measure="/izleme sayacı (Signal × Journal features c1_body_frac, created_at ≥ 01.12) · /signals?tf=4h",
+        md="4H C1 gövde filtresi ve 1D LTF likidite kapısı kapandı — sinyal azlığı (01.12.2026)",
+        progress_fn=_p_c1_weak_off,
+    ),
+    WatchItem(
+        key="ltf_liq_1d_off", status="open", started="01.12", onem=1,
+        title="LTF likidite kapısı kapandı (4H + 1D) — LTF likiditesi alınmamış sinyaller tuttu mu?",
+        trigger="strateji bazında LTF likiditesi alınmamış (ltf_liq_atr var, HTF likidite yakın değil) dolup kapanan işlem — 4H 30, "
+                "1D 20: dolum bazlı R/işlem aynı stratejinin diğer işlemlerinden ≥ 0.3 kötüyse VE iki yarıda aynı yön → o "
+                "stratejide kapıyı geri açmayı kullanıcıya öner; aksi halde kapalı kalır (iki çubuk ayrı okunur)",
+        measure="/izleme sayacı (Signal × Journal features ltf_liq_atr / liq_beyond_atr, created_at ≥ 01.12)",
+        md="4H C1 gövde filtresi ve 1D LTF likidite kapısı kapandı — sinyal azlığı (01.12.2026)",
+        progress_fn=_p_ltf_liq_1d_off,
+    ),
+    WatchItem(
+        key="c1_weak", status="done", started="29.11", onem=1,
+        result="(01.12) KAPANDI (kullanıcı, \"çok az sinyal\"): filtre 4H'te kaldırıldı — tetik (60) beklenmeden; purge ≥ 01.11, skor ≥ 6, "
+               "RR ≥ 2, bias ters değil: c1_weak TP önce %86 (iki yarıda 21/25, 21/24) vs kapıları geçenler %61; dolum bazlı 5 TP / 7 SL. "
+               "Doğrulama 'C1 gövde filtresi kapandı' maddesinde (dolum bazlı R).",
         title="4H C1 gövde filtresi (c1_weak): elenen setuplar kapıları geçenlerden daha sık TP önce mi?",
         trigger="iki tarafta 60 çözülmüş (TP önce + SL önce): c1_weak karar kümesi ≥ 5 puan yüksek + iki yarıda aynı yön + "
                 "tek yönlü p < 0.10 → tek replay (filtresiz gerçek sinyal kümesi: dolum, BE, aynı setup / küme kapıları) → "
@@ -3613,7 +3713,8 @@ ITEMS: list[WatchItem] = [
         trigger="kapıda kalıp sonuçlanan 30 setup + süpürmeden sonra açılan 10 sinyal: elenenlerin (likidite hiç "
                 "alınmadı) TP önce mi %'si taban oranın ≥ 10 puan üstündeyse kural kazanç kesiyor → kullanıcıya; süpürme "
                 "sonrası sinyaller R/işlem < −0.3 ise yeniden giriş kısmı kullanıcıya",
-        measure="log SKIPPED (LIQ UNSWEPT) / LIQ SWEPT · /eliminated (Yakın asıl likidite alınmadı) · Journal pre_c2.why",
+        measure="log SKIPPED (LIQ UNSWEPT) / LIQ SWEPT · /eliminated (Yakın asıl likidite alınmadı — 01.12'den beri yalnız HTF; "
+                "LTF kaynaklı eski elemeler 'Yakın LTF likiditesi alınmadı', kapalı) · Journal pre_c2.why",
         md="Yakın asıl likidite alınmadan giriş yok — tuttu mu? (28.10.2026)",
         progress_fn=_p_liq_sweep,
     ),

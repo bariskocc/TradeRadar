@@ -2087,12 +2087,14 @@ async def radar_page(request: Request):
     user = get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
+    from app.scanner import _market_enabled
     tf = _parse_tf(request.query_params.get("tf"))
     return templates.TemplateResponse(request=request, name="radar.html", context={
         "user": user,
         "active_page": "radar",
         "tf": tf,
         "tf_label": _tf_label(tf),
+        "market_off": not _market_enabled(tf, "fx"),   # 01.12: 4H'te kripto disi kapali
         **_radar_filters(request),
     })
 
@@ -2118,7 +2120,7 @@ async def api_radar(request: Request):
 
     from collections import Counter as _Counter
 
-    from app.scanner import get_radar_snapshot
+    from app.scanner import _market_enabled, _min_rr_for_market, get_radar_snapshot
 
     tf = _parse_tf(request.query_params.get("tf"))
     flt = _radar_filters(request)
@@ -2143,6 +2145,11 @@ async def api_radar(request: Request):
             continue
         if flt["setups_only"] and e["state"] in ("no_setup", "no_data"):
             continue
+        # 01.12 (kullanici): kapali market radarda gosterilmez (29.11'den beri 4H kripto disi sinyal acmiyor).
+        if not _market_enabled(tf, e.get("market")):
+            continue
+        # 01.12 (kullanici): min RR'nin altindaki setupta RR yazilmaz, satir listenin sonuna (skorsuzlarin ustune) iner.
+        rr_low = e.get("rr") is not None and float(e["rr"]) < _min_rr_for_market(e.get("market"))
         meta = dict(RADAR_STATE_META.get(e["state"], {"label": e["state"], "color": "gray", "rank": 9}))
         if e["state"] == "bias_mismatch":
             meta["label"] = "1D bias opposite (structure/ICT)"
@@ -2157,7 +2164,8 @@ async def api_radar(request: Request):
             "score": e.get("score"),
             "bias": e.get("bias"),
             "weekly_bias": e.get("weekly_bias"),
-            "rr": e.get("rr"),
+            "rr": None if rr_low else e.get("rr"),
+            "rr_low": rr_low,
             "entry": _px(e.get("entry")),
             "sl": _px(e.get("sl")),
             "tp": _px(e.get("tp")),
@@ -2178,7 +2186,8 @@ async def api_radar(request: Request):
         })
     # 01.10 (kullanici): yuksek skor en ustte; skoru olmayan (no_setup / no_data) en altta.
     # Esit skorda eski sira (durum onceligi, sonra sembol).
-    symbols.sort(key=lambda x: (x["score"] is None, -(x["score"] or 0), x["rank"], x["symbol"]))
+    # 01.12: RR < min RR olanlar skorlu satirlarin altinda, skorsuzlarin ustunde.
+    symbols.sort(key=lambda x: (x["score"] is None, x["rr_low"], -(x["score"] or 0), x["rank"], x["symbol"]))
 
     cnt = _Counter(s["state"] for s in symbols)
     # 29.11: S/D kapatildi

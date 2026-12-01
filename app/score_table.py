@@ -55,6 +55,13 @@ RULES_SINCE = {
     "1w": datetime(2026, 9, 28, tzinfo=timezone.utc),
 }
 WINDOW = timedelta(days=7)
+# Filtre bazinda kuralin degistigi an (sayim bundan sonraki first_seen ile): kapatilan filtre restart'a kadar eledigi
+# satirlar yuzunden bir hafta "Hatali" gorunmesin. Deger = bu surecin baslangici (kural restart'ta canliya girer; sonraki
+# restart'larda 7 gunluk pencere eski satirlari zaten disarida birakir). 01.12: 4H C1 govde filtresi kapandi.
+_LOADED_AT = datetime.now(timezone.utc)
+FILTER_SINCE = {
+    ("4h", "c1_weak"): _LOADED_AT,
+}
 
 # 04.10 (kullanici: "efektif calismali, bilgi vermeli"): kalem basina SONUC -- puani alan setup TP'ye mi SL'ye mi
 # gitti. Pencere 7 gun degil, kalemin bugunku tanimindan beri (TP/SL icin 7 gun cok az). Tanim degisince guncelle.
@@ -357,7 +364,8 @@ def _filter_rows(strategy: str) -> list[dict]:
         {"group": "Kapı",
          "label": f"C2 ucunun ≤ {sc.LIQ_NEAR_MAX_ATR:g} ATR ötesinde alınmamış HTF likidite"
                   + (f" ya da ≤ {sc.LTF_LIQ_NEAR_MAX_ATR:g} ATR ötesinde alınmamış büyük LTF swing'i (13.11)"
-                     if sc.LTF_LIQ_SWEEP_ENABLED else "")
+                     if sc.LTF_LIQ_SWEEP_ENABLED and strategy in sc.LTF_LIQ_SWEEP_TFS
+                     else " (LTF swing'i 01.12'den beri kapıya sayılmaz)")
                   + " varsa önce o süpürülmeli; süpürülünce giriş yeni uçtan (SL yeni uç) — 28.10",
          "stage": "liq_unswept", "on": strategy in sc.LIQ_SWEEP_REQUIRED_TFS},
         {"group": "Kapı",
@@ -489,13 +497,15 @@ async def build_score_table(db: AsyncSession, strategy: str, now: datetime | Non
     error = None
     try:
         res = await db.execute(
-            select(SetupJournal.best_stage, SetupJournal.score_parts).where(
+            select(SetupJournal.best_stage, SetupJournal.score_parts, SetupJournal.first_seen).where(
                 SetupJournal.strategy == strategy,
                 SetupJournal.first_seen >= since.replace(tzinfo=None),
             )
         )
-        for stage, parts in res.all():
-            stage_counts[stage] = stage_counts.get(stage, 0) + 1
+        for stage, parts, seen in res.all():
+            f_since = FILTER_SINCE.get((strategy, stage))
+            if f_since is None or (seen is not None and seen >= f_since.replace(tzinfo=None)):
+                stage_counts[stage] = stage_counts.get(stage, 0) + 1
             # Skor sagligi yalniz motorun setup'larinda (CRT saymadigi adaylar haric).
             if parts and stage not in PRE_SETUP_STAGES:
                 try:

@@ -46,7 +46,7 @@ _GATES = [
     ("c1_stale", "C1 ucu önceden alınmış", "C1'in ucu C2'den önce başka bir mumla zaten süpürülmüştü"),
     ("c2_breakout", "C2, C1 dışında kapandı", "C2 süpürdüğü ucun ötesinde kapandı — dönüş olmadı"),
     ("c2_wrong_color", "C2 yanlış renk", "C2 ters renkte kapandı (LONG'da kırmızı, SHORT'ta yeşil) — 4H'te kesin filtre"),
-    ("c1_weak", "C1 gövdesi küçük", "C1 gövdesi aralığının %30'undan küçük (yalnız 4H)"),
+    ("c1_weak", "C1 gövdesi küçük", "C1 gövdesi aralığının %30'undan küçük (yalnız 4H) — 01.12'de kapandı, eski kayıtlar"),
     ("c2_doji", "C2 doji", "C2 gövdesi aralığının %10'undan küçük — kararsız mum (yalnız 4H, 02.11)"),
     ("c2_second_sweep", "C2 önce öbür ucu süpürdü", "C2 iki ucu da süpürdü; yön ilk süpürülen uçtan, bu yön sonra süpürülen (24.10)"),
     ("not_selected", "Başka CRT adayı seçildi", "Aynı anda birden çok CRT vardı, motor diğerini seçti"),
@@ -66,7 +66,8 @@ _GATES = [
     ("week_gap", "CISD hafta kapanışından önce", "Seanslı sembolde CISD hafta sonundan önceydi, Pazartesi diriltilmedi"),
     ("cluster_limit", "Kripto küme limiti", "Aynı yönde çok sayıda kripto işlemi vardı"),
     ("liq_broken", "Likidite beklerken CRT bozuldu", "Likidite kapısındaki setupta C2'den sonra bir HTF mumu C2 ucunun (süpürmenin) ötesinde kapandı — setup bitti (29.11, ARB #258)"),
-    ("liq_unswept", "Yakın asıl likidite alınmadı", "C2 ucunun hemen ötesindeki (≤ 0.1 ATR) alınmamış swing / eşit dip-tepe süpürülmeden giriş yok (28.10); süpürülmediyse elendi"),
+    ("liq_unswept", "Yakın asıl likidite alınmadı", "C2 ucunun hemen ötesindeki (≤ 0.1 ATR) alınmamış HTF swing / eşit dip-tepe süpürülmeden giriş yok (28.10); süpürülmediyse elendi"),
+    ("liq_unswept_ltf", "Yakın LTF likiditesi alınmadı", "C2 ucunun ≤ 0.25 ATR ötesindeki alınmamış büyük LTF swing'i (13.11) — 01.12'de kapandı (1D, sonra 4H), eski kayıtlar"),
     ("no_confirm", "Teyit yok", "Key level teması da güçlü CISD de yok — skor yalnız C2 rengi, bias, fitil, IFVG'den (4H kripto, 02.11)"),
     ("same_setup", "Aynı setup başka coinde", "Aynı C1/C2 mumundan aynı yönde başka kripto sembolde sinyal vardı (28.10)"),
     ("corr_open", "Korele paritede açık işlem", "Bağlantılı paritede zaten açık işlem vardı"),
@@ -79,6 +80,10 @@ _GATES = [
     ("week_close", "Hafta kapanışında iptal", "Cuma kapanışında dolmamış setup iptal edildi"),
 ]
 GATE_LABELS = {c: lbl for c, lbl, _ in _GATES}
+# 01.12 (kullanici): kapatilan filtreler -- eski satirlari sayfada kalir ama hukum almaz ("Kapandı"), tablonun en altinda
+# ayri grupta. `liq_unswept_ltf` Journal asamasi degil: `liq_unswept` satirlarindan HTF likiditesi yakin olmayanlar
+# (eleme LTF seviyesinden; `_ltf_liq_cond`).
+CLOSED_GATES = {"c1_weak": "01.12", "liq_unswept_ltf": "01.12"}
 GATE_NOTES = {c: note for c, _, note in _GATES}
 # Silinme nedeni (`deleted_reason`) -- kapi kodu degilse buradan; yoksa GATE_LABELS.
 DELETE_LABELS = {"crt_gone": "CRT geçersizleşti", "crt_replaced": "başka CRT geldi",
@@ -87,6 +92,7 @@ DELETE_LABELS = {"crt_gone": "CRT geçersizleşti", "crt_replaced": "başka CRT 
 GROUP_PRE = "CRT tespiti"
 GROUP_GATE = "Setup kapıları"
 GROUP_POST = "Sinyal sonrası"
+GROUP_CLOSED = "Kapatılan filtreler (eski kayıtlar)"
 _POST_STAGES = {"waiting", "week_close"}
 
 RESULT_META = {   # outcome -> (etiket, renk sinifi)
@@ -116,10 +122,40 @@ VERDICT_META = {
     "unclear": ("Belirsiz", "text-accent-yellow", f"fark {WR_BAND:.0f} puanı geçiyor ama şansla ayrılamıyor (p ≥ {P_MAX})"),
     "few": ("Az veri", "text-gray-500", f"karar diliminde (RR ≥ 2) çözülmüş setup {MIN_RESOLVED}'dan az"),
     "na": ("Tanım gereği", "text-gray-500", "fiyat girişten önce TP'ye gittiği için elendi — TP önce ölçüsü anlamsız"),
+    "closed": ("Kapandı", "text-gray-500", "filtre kapatıldı — artık eleme yapmıyor; satırlar kapanmadan önceki elemeler"),
 }
 
 
+def _ltf_liq_cond():
+    """`liq_unswept` satiri LTF seviyesinden mi elendi (01.12'de kapanan kural): HTF likiditesi yakin degil -- olcum
+    `features.liq_beyond_atr` yok ya da > LIQ_NEAR_MAX_ATR. SQL ifadesi."""
+    from app.scanner import LIQ_NEAR_MAX_ATR
+    h = func.json_extract(SetupJournal.features, "$.liq_beyond_atr")
+    return or_(h.is_(None), h > LIQ_NEAR_MAX_ATR)
+
+
+def _row_stage(row: SetupJournal) -> str:
+    """Sayfadaki filtre kodu: `liq_unswept` LTF kaynakliysa `liq_unswept_ltf` (_ltf_liq_cond'un Python hali)."""
+    if row.best_stage != "liq_unswept":
+        return row.best_stage
+    from app.scanner import LIQ_NEAR_MAX_ATR
+    h = _js(row.features).get("liq_beyond_atr")
+    return "liq_unswept_ltf" if h is None or float(h) > LIQ_NEAR_MAX_ATR else "liq_unswept"
+
+
+def _stage_codes() -> list[str]:
+    """Journal asamalari motor sirasiyla + `liq_unswept_ltf` (liq_unswept'in hemen ardinda)."""
+    out = []
+    for code, _label in STAGES:
+        out.append(code)
+        if code == "liq_unswept":
+            out.append("liq_unswept_ltf")
+    return out
+
+
 def _gate_group(code: str) -> str:
+    if code in CLOSED_GATES:
+        return GROUP_CLOSED
     if code in PRE_SETUP_STAGES:
         return GROUP_PRE
     return GROUP_POST if code in _POST_STAGES else GROUP_GATE
@@ -133,6 +169,8 @@ def _st(w: int, l: int) -> dict:
 def verdict(w: int, l: int, bw: int, bl: int, code: str = "") -> str:
     """Filtrenin hukmu (29.11): karar dilimindeki (RR >= 2) elenenlerin TP once orani (w / (w + l)) kapilari gecmis
     setuplarinkine (bw / (bw + bl)) gore. Dusukse filtre koruyor, yuksekse kazanc kesiyor."""
+    if code in CLOSED_GATES:
+        return "closed"
     if code in TP_BY_DEFINITION:
         return "na"
     if w + l < MIN_RESOLVED or bw + bl < MIN_RESOLVED:
@@ -194,6 +232,13 @@ def why_text(row: SetupJournal) -> str:
     elif code == "no_confirm":
         d = f.get("cisd_disp")
         parts.append("key level teması yok, CISD " + (f"{float(d):.2f}× ort. mum (< 1)" if d is not None else "zayıf"))
+    elif code == "liq_unswept":
+        fx = _js(row.features)
+        h, l_ = fx.get("liq_beyond_atr"), fx.get("ltf_liq_atr")
+        if _row_stage(row) == "liq_unswept_ltf":
+            parts.append("LTF swing'i " + (f"{float(l_):.2f} ATR ötede" if l_ is not None else "yakında") + " alınmamıştı")
+        elif h is not None:
+            parts.append(f"HTF likidite {float(h):.2f} ATR ötede alınmamıştı")
     elif code == "tight_stop" and f.get("stop_range_mult") is not None:
         parts.append(f"stop {float(f['stop_range_mult']):.2f}× LTF mum boyu")
     elif row.deleted_reason:
@@ -315,17 +360,19 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
     def _n(cond):
         return func.sum(case((cond, 1), else_=0))
 
+    # 01.12: LTF kaynakli likidite elemeleri (kapanan kural) ayri satir -- `liq_unswept_ltf`.
+    stage = case((and_(t.best_stage == "liq_unswept", _ltf_liq_cond()), "liq_unswept_ltf"), else_=t.best_stage)
     grouped = (await db.execute(select(
-        t.best_stage, func.count(t.id), _n(t.outcome == "win"), _n(t.outcome == "loss"),
+        stage, func.count(t.id), _n(t.outcome == "win"), _n(t.outcome == "loss"),
         _n(t.outcome == "tp_before_entry"), _n(t.outcome.in_(("pending", "filled"))),
         _n(or_(t.outcome.is_(None), t.outcome.in_(("no_touch", "open", "ambiguous")))), win_r,
         _n(and_(in_slice, t.outcome.in_(TP_FIRST))), _n(and_(in_slice, t.outcome == "loss")),
-    ).where(*base).group_by(t.best_stage))).all()
+    ).where(*base).group_by(stage))).all()
     per = {g[0]: g for g in grouped}
     base_items = await _baseline(db, tf, market, days, symbol)
     bw_all, bl_all = _base_counts(base_items)
     gates = []
-    for code, _label in STAGES:
+    for code in _stage_codes():
         g = per.get(code)
         if not g:
             continue
@@ -348,12 +395,12 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
             "verdict": v, "verdict_label": VERDICT_META[v][0], "verdict_class": VERDICT_META[v][1],
         })
     # 22.10 (kullanici): "Cutting winners" en ustte kendi bolumunde; kalan gruplarda hukum sirasi, esitlikte motor sirasi.
-    order = {"protect": 0, "unclear": 1, "neutral": 2, "few": 3, "na": 4}
+    order = {"protect": 0, "unclear": 1, "neutral": 2, "few": 3, "na": 4, "closed": 5}
     groups = []
     cut = [g for g in gates if g["verdict"] == "cut"]
     if cut:
         groups.append({"name": "Kazanç kesenler", "cut": True, "gates": cut})
-    for name in (GROUP_PRE, GROUP_GATE, GROUP_POST):
+    for name in (GROUP_PRE, GROUP_GATE, GROUP_POST, GROUP_CLOSED):
         rows_ = sorted((g for g in gates if g["group"] == name and g["verdict"] != "cut"),
                        key=lambda g: order[g["verdict"]])
         if rows_:
@@ -375,15 +422,19 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
     totals = _agg(gates)
     # CRT sayilan / sayilmayan ayri satir: "en bastaki" filtreler toplamin cogunu olusturuyor.
     split = []
-    for name, cond in (("Motorun CRT saydığı setuplar", lambda g: g["group"] != GROUP_PRE),
-                       ("CRT tespitinde elenen adaylar", lambda g: g["group"] == GROUP_PRE)):
+    for name, cond in (("Motorun CRT saydığı setuplar", lambda g: g["code"] not in PRE_SETUP_STAGES),
+                       ("CRT tespitinde elenen adaylar", lambda g: g["code"] in PRE_SETUP_STAGES)):
         split.append({"name": name, **_agg([g for g in gates if cond(g)])})
     baseline = {"w": bw_all, "l": bl_all, "res": bw_all + bl_all,
                 "wr": round(bw_all / (bw_all + bl_all) * 100, 1) if bw_all + bl_all else None}
 
     # 2) Setup listesi
     flt = list(base)
-    if gate != "all":
+    if gate == "liq_unswept_ltf":
+        flt.append(and_(t.best_stage == "liq_unswept", _ltf_liq_cond()))
+    elif gate == "liq_unswept":
+        flt.append(and_(t.best_stage == "liq_unswept", ~_ltf_liq_cond()))
+    elif gate != "all":
         flt.append(t.best_stage == gate)
     if result != "all":
         flt.append(t.outcome.in_(RESULT_FILTERS[result]))
@@ -398,7 +449,7 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
         rows.append({
             "id": x.id, "symbol": x.symbol, "market_type": x.market_type, "tf": (x.strategy or "").upper(),
             "direction": x.direction, "c1": x.crt_bar_time, "c2": x.purge_time,
-            "gate": GATE_LABELS.get(x.best_stage, x.best_stage), "gate_code": x.best_stage,
+            "gate": GATE_LABELS.get(_row_stage(x), x.best_stage), "gate_code": _row_stage(x),
             "pre": x.best_stage in PRE_SETUP_STAGES, "why": why_text(x),
             "score": x.score, "rr": x.rr, "bias": x.htf_bias, "model": x.model,
             "entry": x.entry, "sl": x.sl, "tp": x.tp,

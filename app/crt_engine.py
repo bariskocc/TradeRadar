@@ -46,7 +46,10 @@ C2_COLOR_HARD_FILTER_TFS = frozenset({"4h", "1h"})
 # C1_MIN_BODY_FRAC'indan kucuk C1 (doji / iki yani fitilli karasiz mum) CRT sayilmaz -> `c1_weak`. Journal
 # (29.09+) 4H: govde < 0.30 -0.70 R/setup, >= 0.30 -0.25. Yalniz 4H: 1D/1W'de olcum yok denecek kadar az.
 C1_MIN_BODY_FRAC = 0.30
-C1_BODY_FILTER_TFS = frozenset({"4h"})
+# 01.12 (kullanici karari, "cok az sinyal"): 4H'te de KAPATILDI -- Journal 4H kripto purge >= 01.11, skor >= 6, RR >= 2,
+# bias ters degil: c1_weak ~50 aday / 4.4 hafta, TP once %86 (iki yarida 21/25, 21/24) vs kapilari gecen %61; dolum
+# bazli 5 TP / 7 SL (bugunku 4H sinyaller de duz). Olcum surer (features c1_body_frac). Geri acmak: {"4h"}.
+C1_BODY_FILTER_TFS = frozenset()
 # C2 doji filtresi (02.11, kullanici karari -- TRX 4H #190, C2 govdesi araligin %1.8'i): KAPANMIS C2 doji ise
 # (govde <= DOJI_BODY_RATIO_MAX x C2 araligi) CRT sayilmaz -> `c2_doji`. Journal 4H kripto (RR >= 2, -4 cezasiz) TP once
 # %42.5 (40) vs %58.6 (382), iki yarida ayni yonde; gercek 4H sinyaller 3 TP / 10 SL, -0.15 vs +0.02 R/islem.
