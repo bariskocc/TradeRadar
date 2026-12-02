@@ -4069,6 +4069,8 @@ async def _detect_and_create_waiting_locked(
                     "SKIPPED (MISSED QUALITY): %s %s retest %s skor=%s (< %s), fill yok.",
                     setup.symbol, setup.direction, fill_ts, q_at_fill, min_score,
                 )
+                # 02.12: potansiyel zinciri bu kapiyi da gorsun (KAS 1D 01.12) -- eskiden hic cagrilmiyordu.
+                await _gated("missed_quality")
                 return None
 
     # Bayat retest: fiyat entry'yi backfill penceresinden ONCE zaten test etmis ve
