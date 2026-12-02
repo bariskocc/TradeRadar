@@ -3110,6 +3110,32 @@ async def _p_sd_near_obstacle(db: AsyncSession) -> Progress:
     return Progress(bars=bars, table=table, note="obst_rr = fiyatın ötesindeki en yakın engelin RR'si (seviye anı) · 06.11 öncesi satırlar yok")
 
 
+_BOS_FRESH_SINCE = datetime(2026, 12, 3)
+_BOS_FRESH_TARGET = 700
+
+
+async def _p_bos_fresh(db: AsyncSession) -> Progress:
+    """BOS girisi taze setuplarda (02.12): yalniz DB sayimi, REST yok. Kume = tmp_bos_fvg_replay.load'in DB suzgeci (mum suzgecleri
+    okumada; satirlarin ~%27'sini eler, hedef buna gore buyuk)."""
+    from app.setup_journal import levels_final
+
+    t = SetupJournal.__table__
+    rows = (await db.execute(
+        select(t.c.strategy, t.c.market_type, t.c.levels_at, t.c.purge_time, t.c.pre_c2, t.c.parts_at_levels).where(
+            t.c.strategy.in_(("4h", "1d")), t.c.levels_at >= _BOS_FRESH_SINCE, t.c.entry.is_not(None), t.c.sl.is_not(None),
+            t.c.rr >= 2, t.c.best_stage.not_in(tuple(PRE_SETUP_STAGES)),
+        )
+    )).mappings().all()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    ok = [r for r in rows if levels_final(r) and (r["strategy"] == "1d" or r["market_type"] == "crypto")]
+    n4 = sum(r["strategy"] == "4h" and r["levels_at"] <= now - timedelta(days=5) for r in ok)
+    n1 = sum(r["strategy"] == "1d" and r["levels_at"] <= now - timedelta(days=10) for r in ok)
+    return Progress(
+        bars=[Bar("4H olgunlaşmış setup (elenenler dahil)", n4, _BOS_FRESH_TARGET)],
+        note=f"1D olgunlaşmış {n1} (yalnız yön). Sayaç istek atmaz; mumlar eşik dolunca, sorup tek sefer indirilir",
+    )
+
+
 ITEMS: list[WatchItem] = [
     WatchItem(
         key="session_anchor", status="done", started="18.09",
@@ -4561,6 +4587,26 @@ ITEMS: list[WatchItem] = [
         measure="/izleme tablosu (Journal shadow k=1 / 0.667 / 1.333) · python tmp/tmp_sd_check.py",
         md="S/D stop genişliği — 1,5 ATR taban mı, 1,0 / 2,0 ATR mı? (03.11.2026)",
         progress_fn=_p_sd_stop_width,
+    ),
+    WatchItem(
+        key="bos_fvg_entry", status="done", started="02.12", onem=1,
+        result="(02.12) GİRİŞ AYNI KALIR: 4H'te fark yok (186 setup, en iyi kol +0,014 R/setup; işlem 122 → 16, medyan RR 3,1 → 1,1), "
+               "1D'de belirgin kötü (−0,24). TP seçenekleri de ölçüldü (LTF swing, sabit 2,5R / 3R): hiçbiri kuralı geçmedi, TP aynı kalır. "
+               "Gerçek sinyaller eklenince (4H 227 setup) düz +0,06 R/setup (p 0,26), BE kuralıyla fark sıfır. "
+               "BOS sonrası başka girişler, düşük RR'de sabit R ve SL → FVG ucu da geçmedi",
+        title="BOS sonrası FVG girişi — retest'ten sonra yapı kırılımını beklemek daha mı iyi?",
+        trigger="tek seferlik mum oynatması: bir kol bugünkü girişten ≥ +0,15 R/setup iyi + iki yarıda artı + p < 0,025 → canlı ölçüm önerisi",
+        measure="python tmp/tmp_bos_fvg_replay.py tmp/bos_data",
+        md="BOS sonrası FVG girişi — retest'ten sonra yapı kırılımını beklemek (02.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+    ),
+    WatchItem(
+        key="bos_fresh", status="open", started="02.12", onem=1,
+        title="BOS girişi taze setuplarda (işleme dönmeyenler dahil) — bugünkü girişi geçiyor mu?",
+        trigger=f"03.12 sonrası {_BOS_FRESH_TARGET} olgunlaşmış 4H setup (~500 kullanılabilir) → mumları sorup indir, üç sabit kolu oku "
+                "(FVG ucu, BOS seviyesi, bacağın %50'si): ≥ +0,15 R/setup + iki yarı artı + p < 0,008 + kapı geçmişte ≥ 0",
+        measure="python tmp/tmp_bos_fvg_download.py tmp/bos_data2 2026-11-20 (önce sor) → python tmp/tmp_bos_entry_alts.py tmp/bos_data2 --since 2026-12-03",
+        md="BOS girişi taze setuplarda — işleme dönmeyenler dahil (02.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_bos_fresh,
     ),
 ]
 
