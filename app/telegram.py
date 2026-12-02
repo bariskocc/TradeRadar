@@ -213,6 +213,7 @@ _POTENTIAL_CANCEL_REASONS = {
     "liq_unswept": "liquidity not swept",
     "liq_broken": "CRT broken",
     "same_setup": "same setup on another coin",
+    "same_setup_swap": "better same setup on another coin",
 }
 
 # Motorun almadigi (kapida elenen) setup icin kisa kapi adi.
@@ -227,6 +228,7 @@ _POTENTIAL_GATE_LABELS = {
     "cluster_limit": "cluster limit",
     "same_setup": "same setup on another coin",
     "deleted_before": "deleted before",
+    "missed_quality": "low score at retest",   # 02.12: zincirde canli kapi
 }
 
 
@@ -238,11 +240,15 @@ def _fmt_tsi(dt) -> str:
     return dt.astimezone(_TSI).strftime("%d.%m %H:%M")
 
 
+# 02.12 (kullanici): potansiyel bildirimlerinin hepsi mesajin en basinda "P" emojisi tasir (gercek sinyalden ayrilsin).
+_P = "🅿️ "
+
+
 def _format_signal_potential(sig: Signal, c2_close_at=None, gate: str | None = None) -> str:
     """ESKI potansiyel mesaji (1D POTANSIYEL zinciri, 29.09'dan beri kapali; kod duruyor)."""
     tag = f" · engine skips: {_POTENTIAL_GATE_LABELS.get(gate, gate)}" if gate else ""
     return (
-        f"\U0001f440 <b>{sig.symbol} {_strategy_label(sig)} {sig.direction} · POTENTIAL</b>\n"
+        f"{_P}\U0001f440 <b>{sig.symbol} {_strategy_label(sig)} {sig.direction} · POTENTIAL</b>\n"
         f"{_levels_line(sig.entry_price, sig.stop_loss, sig.take_profit)}\n"
         f"RR {_rr_txt(sig.planned_rr)} · score {int(sig.bias_score or 0)}{tag}"
     )
@@ -268,10 +274,15 @@ async def send_signal_potential(
     return mid
 
 
-def _format_signal_waiting(sig: Signal) -> str:
-    """Sinyal waiting_entry oldu (limit emri entry'de bekliyor)."""
+def _format_signal_waiting(sig: Signal, from_potential: bool = False) -> str:
+    """Sinyal waiting_entry oldu (limit emri entry'de bekliyor).
+
+    02.12 (kullanici): potansiyel zincirine reply giden ilk gercek sinyal mesaji "SIGNAL WAITING" yazar --
+    zincirin kendi mesajlari "POTENTIAL ..." oldugu icin gercek sinyale gecis karismasin.
+    """
+    kind = "SIGNAL WAITING" if from_potential else "WAITING"
     return (
-        f"⏳ <b>{sig.symbol} {_strategy_label(sig)} {sig.direction} · WAITING</b>\n"
+        f"⏳ <b>{sig.symbol} {_strategy_label(sig)} {sig.direction} · {kind}</b>\n"
         f"{_levels_line(sig.entry_price, sig.stop_loss, sig.take_profit, getattr(sig, 'entry_model', None) or 'cisd')}\n"
         f"RR {_rr_txt(sig.planned_rr)} · score {int(sig.bias_score or 0)}"
     )
@@ -284,7 +295,8 @@ async def send_signal_waiting(sig: Signal, reply_to: Optional[int] = None) -> Op
     """
     if not is_configured():
         return None
-    mid = await _send_message(_format_signal_waiting(sig), reply_to_message_id=reply_to)
+    mid = await _send_message(_format_signal_waiting(sig, from_potential=reply_to is not None),
+                              reply_to_message_id=reply_to)
     if mid:
         log.info("Telegram: waiting sent for %s %s %s (mid=%s)",
                  _strategy_label(sig), sig.symbol, sig.direction, mid)
@@ -347,28 +359,28 @@ _POT_RESULT = {
 
 
 def format_potential_crt(symbol: str, strategy: str, direction: str, target, score: int) -> str:
-    return (f"\U0001f514 <b>{symbol} {_tf_short(strategy)} {direction} · CRT</b>\n"
+    return (f"{_P}\U0001f514 <b>{symbol} {_tf_short(strategy)} {direction} · POTENTIAL CRT</b>\n"
             f"Target <code>{target}</code> · score {score} · waiting for CISD")
 
 
 def format_potential_waiting(symbol: str, strategy: str, direction: str, entry, sl, tp, rr, score: int,
                              gate: str | None, model: str | None = None) -> str:
     g = _POTENTIAL_GATE_LABELS.get(gate, gate) if gate else None
-    return (f"⏳ <b>{symbol} {_tf_short(strategy)} {direction} · POTENTIAL WAITING</b>\n"
+    return (f"{_P}⏳ <b>{symbol} {_tf_short(strategy)} {direction} · POTENTIAL WAITING</b>\n"
             f"{_levels_line(entry, sl, tp, model)}\n"
             f"RR {_rr_txt(rr)} · score {score}" + (f" · engine skips: {g}" if g else ""))
 
 
 def format_potential_lowq(symbol: str, strategy: str, score: int, rr, direction: str = "") -> str:
     d = f" {direction}" if direction else ""
-    return (f"⚪️ <b>{symbol} {_tf_short(strategy)}{d} · low quality</b> — score {score}"
+    return (f"{_P}⚪️ <b>{symbol} {_tf_short(strategy)}{d} · POTENTIAL low quality</b> — score {score}"
             f" · RR {_rr_txt(rr)}, tracking ended")
 
 
 def format_potential_filled(symbol: str, strategy: str, direction: str, entry, sl, tp, rr, score,
                             model: str | None = None) -> str:
     """12.11 (kullanici): "girise degdi" yerine gercek sinyalin AKTIF mesaji gibi (POTANSIYEL WAITING'e reply)."""
-    return (f"{_dir_emoji(direction)} <b>{symbol} {_tf_short(strategy)} {direction} · POTENTIAL ACTIVE</b>\n"
+    return (f"{_P}{_dir_emoji(direction)} <b>{symbol} {_tf_short(strategy)} {direction} · POTENTIAL ACTIVE</b>\n"
             f"{_levels_line(entry, sl, tp, model)}\n"
             f"RR {_rr_txt(rr)} · score {int(score or 0)}")
 
@@ -378,7 +390,8 @@ def format_potential_result(symbol: str, strategy: str, result: str, r: float | 
     icon, label = _POT_RESULT.get(result, ("ℹ️", result))
     tail = f" {_r(r)}" if r is not None and result in ("tp", "be50", "sl") else ""
     d = f" {direction}" if direction else ""
-    return f"{icon} <b>{symbol} {_tf_short(strategy)}{d} · {label}{tail}</b>"
+    # 02.12 (kullanici): zincirin sonucu da "POTENTIAL" yazar (gercek islem sonucu ile karismasin).
+    return f"{_P}{icon} <b>{symbol} {_tf_short(strategy)}{d} · POTENTIAL {label}{tail}</b>"
 
 
 async def send_text(text: str, reply_to: Optional[int] = None) -> Optional[int]:

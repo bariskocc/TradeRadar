@@ -359,7 +359,7 @@ def _filter_rows(strategy: str) -> list[dict]:
          "stage": "cluster_limit", "on": crypto_alts,
          "off_note": "Fiilen yok — evrende yalnız BTC/ETH var (muaf)"},
         {"group": "Kapı",
-         "label": "Kripto: aynı setup'tan (C1 + C2 + yön) başka coinde sinyal olmamalı — muafiyet yok (28.10)",
+         "label": "Kripto: aynı setup'tan (C1 + C2 + yön) başka coinde sinyal olmamalı — muafiyet yok (28.10); kota doluysa dolmamış en zayıf kopyanın yerini daha iyi skor / RR alır (02.12)",
          "stage": "same_setup", "on": bool(sc.SAME_SETUP_ONE_TRADE)},   # 1D/1W'de de BTC/ETH arasinda
         {"group": "Kapı",
          "label": f"C2 ucunun ≤ {sc.LIQ_NEAR_MAX_ATR:g} ATR ötesinde alınmamış HTF likidite"

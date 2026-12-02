@@ -179,6 +179,12 @@ CLUSTER_EXEMPT_MIN_SCORE = 9
 # bunu yakalamiyordu (ETH muaf, kota 2). Muafiyet YOK (BTC/ETH ve yuksek skor dahil). Dolmadan silinen sinyal
 # tablodan gittigi icin engellemez. FX/metal/endeks/petrol etkilenmez. False eski davranis.
 SAME_SETUP_ONE_TRADE = True
+# 02.12 (kullanici, "sinyalleri kacirmayalim" -- ETH 1D SHORT skor 7 RR 6.05, yerleri once kaydedilen XLM / ICP
+# (skor 7, RR 3.6-3.7) almisti): kota doluyken yeni setup, kopyalarin DOLMAMIS (pending / waiting, entry_filled_time
+# bos) en zayifindan iyiyse (once skor, esitlikte RR) onun yerini alir -- zayif kopya silinir (`same_setup_swap`,
+# kalici silme: geri donup yer kapmaca olmasin), WAITING mesajina "CANCELLED" reply gider. Dolmus / kapanmis kopya
+# yerinden edilmez. False = 28.10 kurali (ilk kaydedilen kazanir).
+SAME_SETUP_BEST_WINS = True
 
 # Yakin asil likidite alinmadan giris yok (28.10, kullanici karari): C2'nin uc'unun hemen otesinde (<= LIQ_NEAR_MAX_ATR
 # x HTF ATR) alinmamis swing / esit dip-tepe varsa (`crt_engine.liquidity_beyond_purge`) C2 asil likiditeyi almadan
@@ -763,6 +769,31 @@ async def _same_setup_signal(session: AsyncSession, setup: CRTSetup, max_n: int 
     return twins[0] if len(twins) >= max(1, int(max_n)) else None
 
 
+async def _same_setup_weakest_unfilled(session: AsyncSession, setup: CRTSetup) -> Signal | None:
+    """SAME_SETUP_BEST_WINS (02.12): ayni setup'in dolmamis kopyalarindan en zayifi (skor, sonra RR en dusuk)."""
+    result = await session.execute(
+        select(Signal).where(
+            Signal.market_type == CLUSTER_MARKET,
+            Signal.symbol != setup.symbol,
+            Signal.direction == setup.direction,
+            Signal.timeframe == (setup.timeframe or STRATEGY_4H),
+            Signal.crt_bar_time == setup.crt_bar_time,
+            Signal.purge_time == setup.purge_time,
+            Signal.status.in_((PENDING_STATUS, WAITING_STATUS)),
+            Signal.entry_filled_time.is_(None),
+        )
+    )
+    rows = result.scalars().all()
+    if not rows:
+        return None
+    return min(rows, key=lambda s: (float(s.bias_score or 0), float(s.planned_rr or 0), -int(s.id or 0)))
+
+
+def _same_setup_beats(score, rr, sig: Signal) -> bool:
+    """Yeni setup (skor, RR) kayitli kopyadan kesin iyi mi -- once skor, esitlikte RR."""
+    return (float(score or 0), float(rr or 0)) > (float(sig.bias_score or 0), float(sig.planned_rr or 0))
+
+
 def _liq_sweep_state(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str) -> dict | None:
     """LIQ_SWEEP kapisi (28.10): kural bu setup'a uygulaniyorsa {"level", "swept", "ext"}; uygulanmiyorsa None.
 
@@ -1084,10 +1115,13 @@ POT_LTF = {STRATEGY_1D: timedelta(hours=1), STRATEGY_1W: timedelta(hours=4)}
 POT_WAIT_GATES = frozenset({
     "bias_mismatch", "low_quality", "score7_gate", "cluster_limit", "has_open", "corr_open", "duplicate",
     "same_setup", "deleted_before",
+    # 02.12 (kullanici, KAS / BCH 1D 01.12): C2 acikken dusuk skorla girise degip elenen setup C2 kapaninca skor 8-9
+    # aldi; firsat suruyor (seviyeler ayni), zincir bildirsin. Motor karari degismez; takip bildirim anindan.
+    "missed_quality",
 })
 # Firsat bitti: TP tarafi tuketildi / fiyat SL'yi gecti / bayat. CRT asamasindaki zincir C2 kapaninca sessizce biter.
 POT_DEAD_GATES = frozenset({
-    "target_taken", "past_tp", "near_tp", "past_sl", "stale", "week_gap", "invalidated", "missed_quality",
+    "target_taken", "past_tp", "near_tp", "past_sl", "stale", "week_gap", "invalidated",
     "liq_unswept", "liq_broken", "tight_stop",
 })
 POT_LIVE_STATES = ("crt", "wait", "fill")
@@ -1507,12 +1541,25 @@ async def _cancel_gated_notices(
 
 
 # 11.11 (kullanici): 1D'ye eklenen altcoinler icin potansiyel zinciri simdilik KAPALI (sinyal / WAITING normal gider).
-POT_ALTS_ENABLED = False
+# 02.12 (kullanici, "sinyalleri kacirmayalim"): ACIK. Altcoinde WAITING esigi sinyal esigi (7) - 1 = 6 (`_pot_wait_min`).
+POT_ALTS_ENABLED = True
+POT_WAIT_MIN_ALT_1D = MIN_QUALITY_SCORE_1D_ALT - 1
+
+
+def _pot_is_alt(symbol: str | None, market: str | None) -> bool:
+    sym = (symbol or "").upper().replace("-", "").replace(".P", "")
+    return (market or "").lower() == "crypto" and sym not in _SMT_MAJORS
+
+
+def _pot_wait_min(strategy: str, symbol: str | None, market: str | None) -> int:
+    thr = POT_WAIT_MIN[strategy]
+    if strategy == STRATEGY_1D and _pot_is_alt(symbol, market):
+        thr = max(thr, POT_WAIT_MIN_ALT_1D)
+    return thr
 
 
 def _pot_alt_excluded(symbol: str | None, market: str | None) -> bool:
-    sym = (symbol or "").upper().replace("-", "").replace(".P", "")
-    return (not POT_ALTS_ENABLED) and (market or "").lower() == "crypto" and sym not in _SMT_MAJORS
+    return (not POT_ALTS_ENABLED) and _pot_is_alt(symbol, market)
 
 
 async def _pot_send(text: str, reply_to: int | None) -> int | None:
@@ -1536,7 +1583,7 @@ def _pot_quality(setup: CRTSetup, preview: dict, gate: str, strategy: str) -> tu
         structural and cisd_ok and gate in POT_WAIT_GATES and rr is not None
         and float(rr) >= _min_rr_for_market(setup.market_type)
         and float(rr) <= POT_MAX_RR   # 28.11 (kullanici): 5R ustu gercekci degil (OILBRENT 1D 32.13R)
-        and int(setup.bias_score or 0) >= POT_WAIT_MIN[strategy]
+        and int(setup.bias_score or 0) >= _pot_wait_min(strategy, setup.symbol, setup.market_type)
     )
     return structural, cisd_ok, quality
 
@@ -3637,6 +3684,12 @@ async def _detect_and_create_waiting_locked(
         and existing_pending is None
     ):
         twin = await _same_setup_signal(session, setup, int(cfg.get("same_setup_max", 1)))
+        if twin is not None and SAME_SETUP_BEST_WINS:
+            # 02.12: dolmamis en zayif kopyadan skorca geride degilse devam; RR esitligi kayit aninda (RR orada belli).
+            weak = await _same_setup_weakest_unfilled(session, setup)
+            if weak is not None and float(setup.bias_score or 0) >= float(weak.bias_score or 0):
+                setup._same_setup_swap = weak.id
+                twin = None
         if twin is not None:
             _radar("same_setup", direction=setup.direction,
                        score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias,
@@ -4128,6 +4181,27 @@ async def _detect_and_create_waiting_locked(
             )
         await session.commit()
     else:
+        swap_id = getattr(setup, "_same_setup_swap", None)
+        if swap_id is not None:
+            # 02.12 SAME_SETUP_BEST_WINS: kapida skorca gecti; burada RR de belli -- kesin iyiyse zayif kopyanin
+            # yerini al, degilse (esit skor + RR geride / kopya bu arada doldu) aynen eski kapi.
+            weak = await session.get(Signal, swap_id)
+            if (
+                weak is not None and weak.status in (PENDING_STATUS, WAITING_STATUS)
+                and weak.entry_filled_time is None
+                and _same_setup_beats(setup.bias_score, planned_rr, weak)
+            ):
+                log.info("SAME SETUP SWAP: %s %s skor %s RR %.2f -> #%s %s yerinden edildi (skor %s RR %s).",
+                         setup.symbol, setup.direction, setup.bias_score, planned_rr,
+                         weak.id, weak.symbol, weak.bias_score, weak.planned_rr)
+                await _delete_pending(session, weak, "same_setup_swap")
+            else:
+                _radar("same_setup", direction=setup.direction,
+                       score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias, rr=planned_rr,
+                       entry=cisd.entry_price, sl=cisd.stop_loss, tp=cisd.take_profit,
+                       smt=setup.smt_pair, pd=setup.pd_array)
+                await _gated("same_setup")
+                return None
         signal = _build_waiting_signal(
             setup, cisd, planned_rr, htf_bias, weekly_bias=weekly_bias, status=status,
         )

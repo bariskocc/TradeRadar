@@ -44,6 +44,7 @@ GATE_LABELS = {
     "no_cisd": "Waiting for CISD",
     "low_rr": "R:R below 2",
     "target_taken": "Target already taken",
+    "missed_quality": "Score low when price touched entry",
 }
 # 28.11 (kullanici): WHY NOT TAKEN sutunu Turkce (yalniz bu sutun; STATUS nedenleri GATE_LABELS / CANCEL_LABELS'ten).
 GATE_LABELS_TR = {
@@ -60,6 +61,7 @@ GATE_LABELS_TR = {
     "low_rr": "R:R 2'nin altında",
     "target_taken": "Hedef zaten alınmış",
     "past_sl": "Fiyat SL'yi geçmiş",
+    "missed_quality": "Girişe değdiğinde skor düşüktü (C2 açıkken)",
 }
 CANCEL_LABELS = {
     "crt_gone": "CRT structure broke",
@@ -67,7 +69,7 @@ CANCEL_LABELS = {
     "expired": "No CISD in time",
     "target_taken": "Target already taken", "past_tp": "Target already taken", "near_tp": "Target almost taken",
     "past_sl": "Price passed SL", "stale": "Stale retest", "week_gap": "Weekend gap", "invalidated": "CRT 60% crossed",
-    "missed_quality": "Score low at retest", "liq_unswept": "Liquidity not swept", "liq_broken": "CRT broken (close beyond C2)",
+    "missed_quality": "Score low at retest", "same_setup_swap": "Replaced by a better same setup", "liq_unswept": "Liquidity not swept", "liq_broken": "CRT broken (close beyond C2)",
     "tight_stop": "Stop too tight",
 }
 # Durum anahtari -> (etiket, renk). Renk siniflari sablonun basinda acik yazili (Tailwind tarar).

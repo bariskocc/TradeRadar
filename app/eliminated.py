@@ -87,7 +87,8 @@ CLOSED_GATES = {"c1_weak": "01.12", "liq_unswept_ltf": "01.12"}
 GATE_NOTES = {c: note for c, _, note in _GATES}
 # Silinme nedeni (`deleted_reason`) -- kapi kodu degilse buradan; yoksa GATE_LABELS.
 DELETE_LABELS = {"crt_gone": "CRT geçersizleşti", "crt_replaced": "başka CRT geldi",
-                 "score7_gate": "Skor-7 kapısı", "manual": "elle"}
+                 "score7_gate": "Skor-7 kapısı", "manual": "elle",
+                 "same_setup_swap": "aynı setupta daha iyi coin yerini aldı (02.12)"}
 # Motorun kapilari hangi asamada: CRT tespiti (PRE_SETUP) / setup kapilari / sinyal sonrasi.
 GROUP_PRE = "CRT tespiti"
 GROUP_GATE = "Setup kapıları"

@@ -272,6 +272,51 @@ async def _p_ltf_liq_1d_off(db: AsyncSession) -> Progress:
     return Progress(bars=bars, note=" | ".join(notes))
 
 
+D1_V2_SINCE = datetime(2026, 11, 11, 12, 0)   # 1D yeni skor tablosu restart'i
+
+
+async def _p_d1_c2open_revive(db: AsyncSession) -> Progress:
+    """02.12: 1D'de C2 ACIKKEN dusuk skorla girise degip elenen (missed_quality) setup, C2 kapaninca skoru esigi
+    geciyor (KAS / BCH 1D 01.12: dolumda 0, kapanista 9 / 8). Bunlar TP once mi? Kume: 1D yeni tablo (11.11+), seviyesi
+    kesin, analiz skoru (`analysis_parts` -> parts_final) >= sinyal esigi (altcoin 7, digerleri 6), RR >= 2, girise C2
+    acikken degmis. Taban: ayni donemde kapiyi gecmis 1D setup (sinyal / waiting / week_close)."""
+    from app.setup_journal import analysis_parts, levels_final
+    t = SetupJournal.__table__
+    rows = (await db.execute(
+        select(t).where(t.c.strategy == "1d", t.c.first_seen >= D1_V2_SINCE,
+                        or_(t.c.best_stage.in_(("missed_quality", "waiting", "week_close")), t.c.outcome == "signal"))
+    )).mappings().all()
+    majors = ("BTCUSDT.P", "ETHUSDT.P")
+    grp, base, fill = [], [], []
+    for r in rows:
+        if not levels_final(r) or r["outcome"] not in ("win", "loss", "tp_before_entry"):
+            continue
+        tp = r["outcome"] in ("win", "tp_before_entry")
+        if r["best_stage"] != "missed_quality":
+            base.append(tp)
+            continue
+        parts, _f = analysis_parts(r)
+        rr = (parts or {}).get("rr") if isinstance(parts, dict) else None
+        rr = rr if rr is not None else r["rr"]
+        thr = 6 if (r["symbol"] in majors or (r["market_type"] or "") != "crypto") else 7
+        # Journal'in dokunusu seviyeler dondukten sonrasini gorur; bos ise dokunus donmadan ONCE oldu (motorun kapisi
+        # gordu) -> sinir donma ani (C2 kapanisinda donan satirda birkac sn tolerans).
+        pt = r["purge_time"]
+        touched = r["entry_touched_at"] or (r["levels_at"] - timedelta(minutes=10) if r["levels_at"] else None)
+        if (not parts or (parts.get("score") or 0) < thr or rr is None or float(rr) < 2
+                or touched is None or pt is None or touched >= pt + timedelta(days=1)):
+            continue
+        grp.append(tp)
+        if r["outcome"] in ("win", "loss"):
+            fill.append(float(rr) if r["outcome"] == "win" else -1.0)
+    pct = lambda xs: f"%{100 * sum(xs) / len(xs):.0f}" if xs else "—"   # noqa: E731
+    note = (f"C2 açıkken düşük skorla değip kapanışta eşiği geçen: {sum(grp)} TP önce / {len(grp) - sum(grp)} SL önce "
+            f"({pct(grp)}) · kapıyı geçmiş 1D taban {pct(base)} (n {len(base)}) · dolum bazlı "
+            + (f"{sum(1 for x in fill if x > 0)} TP / {sum(1 for x in fill if x < 0)} SL, R/işlem {sum(fill) / len(fill):+.2f}"
+               if fill else "—"))
+    return Progress(bars=[Bar("çözülmüş setup (TP önce mi SL önce mi)", len(grp), 20)], note=note)
+
+
 PARTIAL_OFF_SINCE = datetime(2026, 11, 22)   # 22.11: 4H/1D kismi kar kapandi (scanner STRATEGY_CFG)
 
 
@@ -3440,6 +3485,17 @@ ITEMS: list[WatchItem] = [
         measure="/izleme sayacı (Signal × Journal features ltf_liq_atr / liq_beyond_atr, created_at ≥ 01.12)",
         md="4H C1 gövde filtresi ve 1D LTF likidite kapısı kapandı — sinyal azlığı (01.12.2026)",
         progress_fn=_p_ltf_liq_1d_off,
+    ),
+    WatchItem(
+        key="d1_c2open_revive", status="open", started="02.12", onem=1,
+        title="1D: C2 açıkken düşük skorla girişe değip elenen setup — C2 kapanınca diriltilsin mi?",
+        trigger="20 çözülmüş setup (1D 11.11+, kapanış skoru ≥ sinyal eşiği, RR ≥ 2, giriş C2 açıkken test edildi): TP önce oranı "
+                "kapıyı geçmiş 1D tabanından en fazla 5 puan geride VE dolum bazlı R/işlem ≥ 0 VE iki yarıda aynı yön → "
+                "'C2 kapanınca skor eşiği geçerse ve fiyat TP / SL'ye gitmediyse setup yeniden açılır' kuralını kullanıcıya öner; "
+                "aksi halde motor aynı kalır (potansiyel bildirimi 02.12'den beri gidiyor)",
+        measure="/izleme sayacı (Journal best_stage missed_quality, analysis_parts skoru, entry_touched_at < purge_time + 1 gün)",
+        md="1D: C2 açıkken düşük skorla girişe değip elenen setup — C2 kapanınca diriltilsin mi? (02.12.2026)",
+        progress_fn=_p_d1_c2open_revive,
     ),
     WatchItem(
         key="c1_weak", status="done", started="29.11", onem=1,

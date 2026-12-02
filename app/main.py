@@ -171,7 +171,7 @@ RADAR_STATE_META = {
     "missed":         {"label": "Missed (TP before fill)",    "color": "yellow", "rank": 4},
     # 24.10: hedef tarafi alinmis ama fiyat once SL'ye gitmis (kullanici: "direkt stop oldugunu belirt").
     "stopped":        {"label": "Stopped",                    "color": "red",    "rank": 4},
-    "missed_quality": {"label": "Missed (score<7 at entry)",  "color": "yellow", "rank": 4},
+    "missed_quality": {"label": "Missed (low score at entry)", "color": "yellow", "rank": 4},
     "invalidated":    {"label": "CRT 60% crossed",            "color": "yellow", "rank": 4},
     "past_sl":        {"label": "SL before fill",             "color": "yellow", "rank": 4},
     "stale":          {"label": "Retest too old (stale)",     "color": "yellow", "rank": 4},
@@ -189,7 +189,7 @@ RADAR_STATE_META = {
     "duplicate":      {"label": "Setup already saved",        "color": "purple", "rank": 9},
     "deleted_before": {"label": "Deleted once (not reopened)", "color": "purple", "rank": 9},
     "market_off":     {"label": "4H closed for non-crypto (setup only)", "color": "dim", "rank": 9},
-    "low_quality":    {"label": "Low quality (score<7)",      "color": "gray",   "rank": 10},
+    "low_quality":    {"label": "Low quality (score < min)",  "color": "gray",   "rank": 10},
     "no_confirm":     {"label": "No key level / strong CISD", "color": "gray",   "rank": 10},
     # detect_crt_setup'in setup'a cevirmeden eledigi CRT (setup yoksa en guncel adayin nedeni).
     "c2_wrong_color": {"label": "CRT rejected: C2 wrong color",    "color": "dim", "rank": 11},
@@ -2186,8 +2186,9 @@ async def api_radar(request: Request):
         })
     # 01.10 (kullanici): yuksek skor en ustte; skoru olmayan (no_setup / no_data) en altta.
     # Esit skorda eski sira (durum onceligi, sonra sembol).
-    # 01.12: RR < min RR olanlar skorlu satirlarin altinda, skorsuzlarin ustunde.
-    symbols.sort(key=lambda x: (x["score"] is None, x["rr_low"], -(x["score"] or 0), x["rank"], x["symbol"]))
+    # 01.12: RR < min RR olanlarin RR'si bos. 02.12 (kullanici: "skor siralamasi bozulmus"): skor once,
+    # RR'si dusuk satir yalniz ESIT skorda alta iner (skor 7 low-RR, skor 3 satirin altina dusmesin).
+    symbols.sort(key=lambda x: (x["score"] is None, -(x["score"] or 0), x["rr_low"], x["rank"], x["symbol"]))
 
     cnt = _Counter(s["state"] for s in symbols)
     # 29.11: S/D kapatildi
