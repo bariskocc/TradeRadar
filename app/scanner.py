@@ -1109,6 +1109,10 @@ POT_CRT_MIN = {STRATEGY_1D: 2, STRATEGY_1W: 2}       # WAITING esigi - 2
 # CRT satiri yine kaydedilir (Potential Signals "CRT · waiting CISD"), "kalite yetersiz" de yalniz CRT mesaji
 # gitmis eski zincirlere reply. True = eski davranis.
 POT_CRT_MESSAGE = False
+# 02.12 (kullanici): POTANSIYEL WAITING de Telegram'a GITMEZ -- bildirim yalniz zincir dolunca (POTENTIAL ACTIVE) ve onun
+# sonucu; dolmamis zincirin sonucu (TP no fill / sure doldu) da gitmez. Satir yine kaydedilir (Potential Signals sayfasi),
+# gercek sinyalin WAITING mesaji normal gider. True = eski davranis.
+POT_WAIT_MESSAGE = False
 POT_HORIZON = {STRATEGY_1D: timedelta(hours=120), STRATEGY_1W: timedelta(days=9)}   # Journal ufku ile ayni
 POT_LTF = {STRATEGY_1D: timedelta(hours=1), STRATEGY_1W: timedelta(hours=4)}
 # WAITING'e izin veren kapilar: motor almiyor ama firsat suruyor (kalite ayrica olculur).
@@ -1620,7 +1624,9 @@ async def _potential_chain_step(
                 setup.symbol, strategy, setup.direction, preview.get("entry"), preview.get("sl"), preview.get("tp"),
                 preview.get("rr"), score, gate, preview.get("model") or "cisd",
             )
-            mid = await _pot_send(text, notice.tg_message_id if notice is not None else None)
+            mid = None
+            if POT_WAIT_MESSAGE:
+                mid = await _pot_send(text, notice.tg_message_id if notice is not None else None)
             if notice is None:
                 notice = PotentialNotice(
                     strategy=strategy, symbol=setup.symbol, direction=setup.direction,
@@ -1869,10 +1875,12 @@ async def _track_potential_bar(session: AsyncSession, strategy: str, symbol: str
                                 n.symbol, strategy, n.direction, n.entry, n.sl, n.tp, n.rr, n.score, n.model), n.tg_message_id)
                             n.tg_message_id = mid or n.tg_message_id
                         else:
-                            mid = await _pot_send(format_potential_result(n.symbol, strategy, n.result, n.result_r,
-                                                                          n.direction),
-                                                  n.tg_message_id)
-                            n.tg_message_id = mid or n.tg_message_id
+                            # 02.12: dolmamis zincirin sonucu (TP no fill) gitmez -- ACTIVE mesaji yoksa sessiz.
+                            if POT_WAIT_MESSAGE or n.filled_at is not None:
+                                mid = await _pot_send(format_potential_result(n.symbol, strategy, n.result,
+                                                                              n.result_r, n.direction),
+                                                      n.tg_message_id)
+                                n.tg_message_id = mid or n.tg_message_id
                             log.info("POTENTIAL RESULT %s: %s %s %s %s", strategy.upper(), n.symbol, n.direction,
                                      n.result, n.result_r)
                     n.tracked_to = close_at
@@ -1882,8 +1890,10 @@ async def _track_potential_bar(session: AsyncSession, strategy: str, symbol: str
             if n.state in ("wait", "fill") and n.wait_at is not None and now - _as_utc(n.wait_at) > POT_HORIZON[strategy]:
                 n.result, n.result_r, n.state = "expired", None, "done"
                 n.result_at = now.replace(tzinfo=None)
-                mid = await _pot_send(format_potential_result(n.symbol, strategy, "expired", None, n.direction), n.tg_message_id)
-                n.tg_message_id = mid or n.tg_message_id
+                if POT_WAIT_MESSAGE or n.filled_at is not None:   # 02.12: dolmamis zincirin "sure doldu"su gitmez
+                    mid = await _pot_send(format_potential_result(n.symbol, strategy, "expired", None, n.direction),
+                                          n.tg_message_id)
+                    n.tg_message_id = mid or n.tg_message_id
                 changed = True
             if changed:
                 n.updated_at = now
