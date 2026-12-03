@@ -14,7 +14,7 @@ from app.signal_calendar import _day
 
 TF_LABELS = {"4h": "4H-15M", "1d": "1D-1H", "1w": "1W-4H", "1h": "1H-5M"}
 EXIT_LABELS = {"tp": "TP", "sl": "SL", "be": "BE", "trail": "Trail", "week_close": "Week close"}
-MODEL_LABELS = {"cisd": "CISD", "mss": "MSS", "ifvg": "IFVG", "bpr": "BPR"}
+MODEL_LABELS = {"cisd": "CISD", "mss": "MSS", "ifvg": "IFVG", "bpr": "BPR", "fvg": "FVG"}
 _WAITING = ("waiting_entry", "pending_cisd")
 _EPS = 1e-9
 
@@ -149,7 +149,7 @@ def build_detail(trades, open_signals, outcome_fn, session_fn) -> dict:
         "by_exit": _group(trades, lambda s: s.exit_reason or "—", lambda k: EXIT_LABELS.get(k, k), outcome_fn,
                           order=["tp", "be", "sl", "trail", "week_close"]),
         "by_model": _group(trades, lambda s: s.entry_model or "—", lambda k: MODEL_LABELS.get(k, k), outcome_fn,
-                           order=["bpr", "ifvg", "cisd", "mss"]),
+                           order=["bpr", "ifvg", "cisd", "mss", "fvg"]),
         "by_session": _group(trades, sess_key, lambda k: k, outcome_fn, order=sess_order),
         "by_month": _group(trades, month_key, lambda k: k, outcome_fn),
         "rows": list(reversed(rows)),   # en yeni ustte; kumulatif R kapanis sirasiyla hesaplandi

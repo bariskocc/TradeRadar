@@ -697,6 +697,24 @@ async def _p_d1_alt_thr(db: AsyncSession) -> Progress:
                     note=note + " · aynı sayaçla 11.11–22.11: 6 → 6 / 11 (%35), 7+ → 14 / 4 (%78)")
 
 
+async def _p_runaway_fvg(db: AsyncSession) -> Progress:
+    """03.12: 1D'de emri geride kalan FVG'ye gecen (entry_model = "fvg") kapanan islem -- hedef 30; kiyas ayni donem motor girisi."""
+    rows = (await db.execute(select(Signal.entry_model, Signal.rr_value, Signal.result, Signal.exit_reason, Signal.market_type).where(
+        Signal.timeframe == "1d", Signal.closed_at.is_not(None), Signal.rr_value.is_not(None),
+        Signal.created_at >= datetime(2026, 12, 3),
+    ))).all()
+
+    def txt(v):
+        be = sum(1 for _m, _r, res, ex, _k in v if ex == "be" or res == "breakeven")
+        tp = sum(1 for _m, _r, res, ex, _k in v if res == "win" and ex != "be")
+        tot = sum(float(r) for _m, r, _res, _ex, _k in v)
+        return f"{len(v)} islem {tp} TP / {be} BE / {len(v) - tp - be} SL, {tot:+.1f}R" + (f" ({tot / len(v):+.2f} R/islem)" if v else "")
+    fvg = [r for r in rows if r[0] == "fvg"]
+    own = [r for r in rows if r[0] != "fvg"]
+    return Progress(bars=[Bar("FVG girişli kapanan 1D işlem", len(fvg), 30)],
+                    note=f"FVG girişi: {txt(fvg)} · motorun kendi girişi (03.12+): {txt(own)}")
+
+
 async def _p_reclaim_penalty(db: AsyncSession) -> Progress:
     """Zayif C2 geri donusu cezasi (-4) alan, ham skoru esigi gecen, cozulmus Journal setupu -- strateji basina 20.
 
@@ -3862,7 +3880,18 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_score_v2_for("1d"),
     ),
     WatchItem(
-        key="d1_alt_thr7", status="open", started="22.11", onem=2,
+        key="runaway_fvg", status="open", started="03.12", onem=0,
+        title="1D kaçan setupa geride kalan FVG'den giriş — tuttu mu?",
+        trigger="30 FVG girişli (entry_model = fvg) kapanan 1D işlem: R/işlem ≤ 0 → kapatma önerisi (RUNAWAY_FVG_TFS boş küme); "
+                "> 0 ve 1D toplamı bozulmadıysa kalır; arada ise 60'a uzar",
+        measure="/izleme sayacı · signals.entry_model = 'fvg' (Journal motorun kendi girişini izler)",
+        md="Kaçan setupa geride kalan FVG'den giriş — SL serbest, hedef daha çok işlem (03.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_runaway_fvg,
+    ),
+    WatchItem(
+        key="d1_alt_thr7", status="done", started="22.11", onem=2,
+        result="(03.12) KAPANDI — EŞİK 6'YA DÖNDÜ (kullanıcı: 'standart olsun, farklı olmasın'; tetik 12 / 30 beklenmedi). 22.11 sonrası "
+               "TP önce: skor 6 10 TP / 2 SL %83 · 7+ 31 / 7 %82; 11.11–22.11 %35 vs %78. Çekince: tek dönem, 01.12 SHORT günü ağırlıklı.",
         title="1D altcoin eşiği 7 — tuttu mu?",
         trigger="22.11 sonrası 1D altcoin, RR ≥ 2, seviyesi kesin: skor 6 (artık elenen) ve skor 7+ gruplarında 30'ar çözülmüş "
                 "(TP önce mi SL önce mi). Skor 6 grubu 7+'tan ≥ 10 puan geride DEĞİLSE (ya da iki yarıda yön değişirse) eşik "
@@ -4171,7 +4200,8 @@ ITEMS: list[WatchItem] = [
         title="Küme limiti — işlem açılabilir setuplarda kazanan mı eliyor?",
         trigger="4H'te 60 çözülmüş elenen RR ≥ 2 kripto setup (TP önce mi SL önce mi; 29.11): TP önce oranı kapıları "
                 "geçenlerden ≥ 5 puan yüksek + p < 0.10 ise gevşetme önerisi (önce tek replay); aksi halde limit kalır",
-        measure="/eliminated?tf=4h&market=crypto&days=0 → 'Kume limiti' satırı (aynı hesap) · 1D notta",
+        measure="/eliminated?tf=4h&market=crypto&days=0 → 'Kume limiti' satırı (aynı hesap) · 1D notta · ⚠️ 03.12'den beri limit "
+                "yalnız dolmuş işlemleri sayar, dolum anında elenen satır best_stage = waiting + deleted_reason",
         md="Küme limiti — işlem açılabilir setuplarda kazanan mı eliyor? (başladı 01.10.2026, ⏰ tetik: 60 çözülmüş setup)",
         progress_fn=_p_cluster_recheck,
     ),

@@ -48,6 +48,7 @@ _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("closed_at", "ALTER TABLE signals ADD COLUMN closed_at DATETIME"),
         ("prefill_run", "ALTER TABLE signals ADD COLUMN prefill_run FLOAT"),
         ("prefill_cov", "ALTER TABLE signals ADD COLUMN prefill_cov INTEGER"),
+        ("entry_moved_at", "ALTER TABLE signals ADD COLUMN entry_moved_at DATETIME"),
     ],
     "setup_journal": [
         ("shadow", "ALTER TABLE setup_journal ADD COLUMN shadow VARCHAR"),

@@ -288,6 +288,9 @@ def _trade_plan(strategy: str) -> dict:
         entry += (f" · bölge RR > {sc.ZONE_HIGH_RR:g} ve stopu CISD stopunun %{sc.ZONE_TIGHT_STOP_FRAC * 100:g}'sinden"
                   f" kısaysa CISD / MSS (CISD RR ≥ {sc._min_rr_for_market('crypto'):g} ise)")
     entry += " · bekleyen emir duyurulduktan sonra derine taşınmaz"
+    if sc._runaway_on(strategy):   # 03.12
+        entry += (f" · fiyat girişe dönmeden TP yolunun %{sc.RUNAWAY_SWITCH_FRAC * 100:.0f}'sini giderse emir geride kalan en yakın"
+                  f" FVG'ye geçer (SL / TP aynı, RR ≥ {sc.RUNAWAY_MIN_RR:g})")
     frac = float(cfg.get("stop_frac") or 1.0)
     stop = "Purge ucu (%100)" if frac >= 1.0 else f"Girişten purge ucuna mesafenin %{frac * 100:.0f}'i"
     # 22.11: koruma da STRATEGY_CFG'den (4H +1R BE; kismi kar TP yolunun kesrinde)
@@ -346,20 +349,23 @@ def _filter_rows(strategy: str) -> list[dict]:
         {"group": "Kapı", "label": "1D bias ters olmamalı (NEUTRAL geçer)", "stage": "bias_mismatch",
          "on": bias_on, "off_note": "Yok — aylık bias yalnız skorda"},
         {"group": "Kapı", "label": "Hedef tarafı C2'den sonra alınmamış olmalı", "stage": "target_taken", "on": True},
-        {"group": "Kapı", "label": f"Skor ≥ {lim['min']}" + (f" (altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}, 22.11)" if strategy == "1d" else ""),
+        {"group": "Kapı", "label": f"Skor ≥ {lim['min']}" + (f" (altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT})" if strategy == "1d" and sc.MIN_QUALITY_SCORE_1D_ALT != lim["min"] else ""),
          "stage": "low_quality", "on": True},
         {"group": "Kapı", "label": "Aynı sembolde açık sinyal olmamalı", "stage": "has_open", "on": True},
-        {"group": "Kapı", "label": "Korele paritede açık sinyal olmamalı", "stage": "corr_open", "on": True},
+        {"group": "Kapı", "label": "Korele paritede " + ("dolmuş açık işlem olmamalı (bekleyen engellemez, dolum anında da bakılır; 03.12)" if sc.LIMIT_COUNTS_FILLED_ONLY else "açık sinyal olmamalı"), "stage": "corr_open", "on": True},
         {"group": "Kapı", "label": "Aynı setup daha önce kaydedilmemiş olmalı", "stage": "duplicate", "on": True},
         {"group": "Kapı", "label": "Aynı setup daha önce silinmemiş olmalı (silinen CRT yeniden açılmaz)",
          "stage": "deleted_before", "on": bool(sc.STICKY_DELETE_ENABLED)},
         {"group": "Kapı",
          "label": "Kripto aynı yön küme limiti (muaf: BTC/ETH ve skor ≥ "
-                  f"{cfg.get('cluster_exempt_score', sc.CLUSTER_EXEMPT_MIN_SCORE)})",
+                  f"{cfg.get('cluster_exempt_score', sc.CLUSTER_EXEMPT_MIN_SCORE)})"
+                  + (" — yalnız dolmuş işlemler sayılır, dolum anında da bakılır (03.12)" if sc.LIMIT_COUNTS_FILLED_ONLY else ""),
          "stage": "cluster_limit", "on": crypto_alts,
          "off_note": "Fiilen yok — evrende yalnız BTC/ETH var (muaf)"},
         {"group": "Kapı",
-         "label": "Kripto: aynı setup'tan (C1 + C2 + yön) başka coinde sinyal olmamalı — muafiyet yok (28.10); kota doluysa dolmamış en zayıf kopyanın yerini daha iyi skor / RR alır (02.12)",
+         "label": f"Kripto: aynı setup'tan (C1 + C2 + yön) en fazla {cfg.get('same_setup_max', 1)} "
+                  + ("dolmuş işlem — bekleyen sinyal yer tutmaz, dolum anında da bakılır; muafiyet yok (28.10, 03.12)" if sc.LIMIT_COUNTS_FILLED_ONLY
+                     else "sinyal — muafiyet yok (28.10); kota doluysa dolmamış en zayıf kopyanın yerini daha iyi skor / RR alır (02.12)"),
          "stage": "same_setup", "on": bool(sc.SAME_SETUP_ONE_TRADE)},   # 1D/1W'de de BTC/ETH arasinda
         {"group": "Kapı",
          "label": f"C2 ucunun ≤ {sc.LIQ_NEAR_MAX_ATR:g} ATR ötesinde alınmamış HTF likidite"
@@ -387,12 +393,13 @@ def _filter_rows(strategy: str) -> list[dict]:
          "stage": "week_gap", "on": True},
         {"group": "Kapı", "label": "Girişten önce TP görülmemiş olmalı", "stage": "past_tp", "on": True},
         {"group": "Kapı",
-         "label": f"Girişten önce TP yolunun %{sc.PREFILL_TP_CANCEL_FRAC * 100:.0f}'i görülmemiş olmalı (28.10)",
+         "label": f"Girişten önce TP yolunun %{sc.PREFILL_TP_CANCEL_FRAC * 100:.0f}'i görülmemiş olmalı (28.10)"
+                  + (" — 1D'de önce geride kalan FVG'ye geçilir, uygun FVG yoksa iptal (03.12)" if sc._runaway_on(strategy) else ""),
          "stage": "near_tp", "on": True},
         {"group": "Kapı", "label": "CISD'den sonra SL görülmemiş olmalı", "stage": "past_sl", "on": True},
         {"group": "Kapı", "label": "CRT %60 geçilmemiş olmalı", "stage": "invalidated",
          "on": bool(sc.REQUIRE_CRT_MID_INVALIDATION), "off_note": "Kapalı (10.09)"},
-        {"group": "Kapı", "label": f"Retest anında skor ≥ {lim['min']} (SMT dahil, 04.10)" + (f" · altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}" if strategy == "1d" else "")
+        {"group": "Kapı", "label": f"Retest anında skor ≥ {lim['min']} (SMT dahil, 04.10)" + (f" · altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}" if strategy == "1d" and sc.MIN_QUALITY_SCORE_1D_ALT != lim["min"] else "")
                   + (" — yalnız kayıt anında; WAITING / aktif sinyalde skor kilitli, düşen skor silmez (30.11)" if sc.SCORE_LOCK_ON_RECORD else ""),
          "stage": "missed_quality", "on": True},
         {"group": "Kapı", "label": "4H'te yalnız kripto sinyal açılır — FX / metal / endeks / petrol kapalı, yalnız ölçülür (29.11)",

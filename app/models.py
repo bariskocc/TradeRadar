@@ -107,6 +107,8 @@ class Signal(Base):
     # prefill_cov: 1 = pencerenin tamami store'daydi, 0 = basi eksik (deger alt sinir).
     prefill_run = Column(Float, nullable=True)
     prefill_cov = Column(Integer, nullable=True)
+    # Bekleyen emrin girisi en son ne zaman tasindi (03.12): o andan once kapanan mum yeni girisi dolduramaz.
+    entry_moved_at = Column(DateTime, nullable=True)
 
     # Status: pending_cisd → waiting_entry → active → expired (win/loss) | breakeven
     status = Column(String, default="waiting_entry")

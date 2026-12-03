@@ -69,7 +69,8 @@ CANCEL_LABELS = {
     "expired": "No CISD in time",
     "target_taken": "Target already taken", "past_tp": "Target already taken", "near_tp": "Target almost taken",
     "past_sl": "Price passed SL", "stale": "Stale retest", "week_gap": "Weekend gap", "invalidated": "CRT 60% crossed",
-    "missed_quality": "Score low at retest", "same_setup_swap": "Replaced by a better same setup", "liq_unswept": "Liquidity not swept", "liq_broken": "CRT broken (close beyond C2)",
+    "missed_quality": "Score low at retest", "same_setup_swap": "Replaced by a better same setup", "same_setup": "Same setup limit full at fill",
+    "cluster_limit": "Cluster limit full at fill", "corr_open": "Correlated pair in trade at fill", "liq_unswept": "Liquidity not swept", "liq_broken": "CRT broken (close beyond C2)",
     "tight_stop": "Stop too tight",
 }
 # Durum anahtari -> (etiket, renk). Renk siniflari sablonun basinda acik yazili (Tailwind tarar).

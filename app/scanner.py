@@ -27,6 +27,7 @@ import dataclasses
 import logging
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,7 @@ from app.crt_engine import (
     detect_ltf_ifvg,
     detect_ltf_ifvgs,
     CISD_STRONG_DISP,
+    MIN_IFVG_GAP_RANGE_FRAC,
     SCORE_V2_TFS,
     SCORE_CAP_V2,
     base_score_cap,
@@ -80,7 +82,7 @@ from app.telegram import is_configured as tg_configured
 from app.telegram import send_signal_active, send_signal_partial, send_signal_result
 from app.telegram import (
     format_potential_crt, format_potential_filled, format_potential_lowq, format_potential_result,
-    format_potential_waiting, send_potential_cancel, send_signal_potential, send_signal_waiting, send_text,
+    format_potential_waiting, send_potential_cancel, send_signal_potential, send_signal_entry_moved, send_signal_waiting, send_text,
 )
 from app.telegram import send_signal_void
 from app.crt_engine import build_rejected_setup
@@ -186,6 +188,12 @@ SAME_SETUP_ONE_TRADE = True
 # yerinden edilmez. False = 28.10 kurali (ilk kaydedilen kazanir).
 SAME_SETUP_BEST_WINS = True
 
+# 03.12 (kullanici): kume limiti ve "ayni setup" limiti yalniz DOLMUS islemleri sayar. Eskiden bekleyen sinyal de yer
+# tutuyordu: XLM + ICP 1D SHORT yerleri aldi, XLM hic dolmadan silindi, ATOM / RENDER siraya giremedi. Artik waiting
+# sinyal yer tutmaz; limit kayit aninda (dolu kota) ve DOLUM aninda (`_fill_limit_gate`) bakilir, kota doluysa bekleyen
+# silinir (CANCELLED). Yer degistirme (SAME_SETUP_BEST_WINS) bu bayrakla calismaz -- gerek kalmadi. False = eski kural.
+LIMIT_COUNTS_FILLED_ONLY = True
+
 # Yakin asil likidite alinmadan giris yok (28.10, kullanici karari): C2'nin uc'unun hemen otesinde (<= LIQ_NEAR_MAX_ATR
 # x HTF ATR) alinmamis swing / esit dip-tepe varsa (`crt_engine.liquidity_beyond_purge`) C2 asil likiditeyi almadan
 # donmus demektir -- MSS/CISD "sahte" sayilir, sinyal acilmaz (radar/Journal `liq_unswept`). Setup izlenmeye devam
@@ -217,6 +225,21 @@ LTF_LIQ_SWEEP_TFS = frozenset()
 # Veri bunu desteklemiyordu: Journal'da %85-98 kosup dolan 75 islem +0.22 R/islem (taban -0.14); gercek
 # sinyallerde >= %85 kosan 9 islem 1 TP / 6 SL. IZLEME "Dolmadan TP'ye %80 yaklasan sinyal iptal -- tuttu mu?".
 PREFILL_TP_CANCEL_FRAC = 0.80
+
+# Kacan setupa geride kalan FVG'den giris (03.12, kullanici: "nasil daha fazla islem gelir" -- XLM 1D SHORT): yalniz 1D.
+# Fiyat motorun girisine donmeden giris -> TP yolunun %50'sini gittiyse emir, supurme ucundan beri olusmus, delinmemis,
+# fiyata EN YAKIN ayni yonlu LTF FVG'nin yakin ucuna gecer (entry_model = "fvg"); sonra daha yakin FVG olursa ona, asla
+# derine degil. SL ve TP ayni (C2 ucu / C1 ucu), bu giriste RR >= 1 (min RR 2 yalniz motorun kendi girisine). %80 goruldu
+# ve uygun FVG yoksa eski `near_tp` iptali (yalniz mum kapanisinda, tespitte). Portfoy oynatmasi (14.09-02.12): 52 -> 62
+# islem, +30.0 -> +35.6R. Dar stop (C1 / bacak ucu) portfoyde batti, 4H'te tutmadi. IZLEME "Kacan setupa geride kalan FVG'den
+# giris". Bos kume = kapali.
+RUNAWAY_FVG_TFS = frozenset({"1d"})
+RUNAWAY_SWITCH_FRAC = 0.50
+RUNAWAY_MIN_RR = 1.0
+
+
+def _runaway_on(strategy: str | None) -> bool:
+    return (strategy or "4h") in RUNAWAY_FVG_TFS
 
 # Entry'ye gore minimum stop mesafesi (%). Simdilik tum marketlerde kapali.
 # Tekrar acmak icin ilgili satiri geri al (fx / index).
@@ -431,14 +454,16 @@ def _min_score(cfg: dict | None) -> int:
     return int((cfg or {}).get("min_score", MIN_QUALITY_SCORE))
 
 
+# 03.12 (kullanici: "standart olsun, farkli olmasin"): 1D altcoin esigi 7 -> 6 (FX ve BTC/ETH ile ayni). 22.11 sonrasi skor 6
+# TP once %83 (12), 7+ %82 (38) -- tetik (30) beklenmedi. 22.11'deki gerekce:
 # 22.11 (kullanici karari): 1D ALTCOINLERDE sinyal esigi 7 (FX, BTC/ETH 6 kalir). Journal 1D yeni tablo (11.11+, RR >= 2,
 # TP once mi): altcoin skor 6 3 TP / 11 SL (%21) vs 7+ 11 / 4 (%73), p 0.003, LONG / SHORT ikisinde de; FX skor 6 3 / 0.
 # Cekince: 11 gun, tek rejim (kripto dususu). IZLEME "1D nasil iyilesir?" + "1D altcoin esigi 7".
-MIN_QUALITY_SCORE_1D_ALT = 7
+MIN_QUALITY_SCORE_1D_ALT = MIN_QUALITY_SCORE_1D
 
 
 def _min_score_for(cfg: dict | None, strategy: str | None, bingx_symbol: str | None) -> int:
-    """Sinyal kapisinin esigi: strateji esigi, 1D altcoinde en az MIN_QUALITY_SCORE_1D_ALT (22.11)."""
+    """Sinyal kapisinin esigi: strateji esigi, 1D altcoinde en az MIN_QUALITY_SCORE_1D_ALT (22.11; 03.12'den beri ayni = 6)."""
     base = _min_score(cfg)
     if strategy == STRATEGY_1D and bingx_symbol and is_d1_alt(bingx_symbol):
         return max(base, MIN_QUALITY_SCORE_1D_ALT)
@@ -524,6 +549,7 @@ def _set_radar(
     crt_bar_time=None,
     strategy: str = STRATEGY_4H,
     reason: str | None = None,
+    journal_base: tuple | None = None,   # 03.12 (entry, rr, model): emir FVG'ye gecmis, Journal motorun kendi girisini izler
 ) -> None:
     now = datetime.now(timezone.utc)
     key = (strategy, display_symbol)
@@ -578,6 +604,8 @@ def _set_radar(
     # tuketilmis / entry oncesi TP; "low_quality" = skor<7 / skor-7 kapisi); ayrim `reason` ile.
     # purge_time yalniz ACIKCA verildiyse kullanilir (radar'daki onceki setup'a yazilmasin).
     stage = reason or {"missed": "past_tp", "same_bar_sl": "past_sl"}.get(state, state)
+    if journal_base is not None:
+        entry, rr, model = journal_base
     journal.note(
         strategy, display_symbol, market, stage,
         direction=direction, purge_time=purge_time, crt_bar_time=crt_bar_time,
@@ -650,15 +678,19 @@ async def _count_direction_cluster(
     direction: str,
     timeframe: str = STRATEGY_4H,
     window_hours: float | None = None,
+    exclude_id: int | None = None,
 ) -> tuple[int, int]:
     """Crypto'da ayni yon icin (acik_adet, son_penceredeki_adet) dondur."""
+    filled = LIMIT_COUNTS_FILLED_ONLY   # 03.12: yalniz dolmus islem sayilir; pencere de dolum anindan
+    skip = (Signal.id != exclude_id,) if exclude_id is not None else ()
     open_q = await session.execute(
         select(func.count()).where(
             Signal.direction == direction,
             Signal.market_type == CLUSTER_MARKET,
             Signal.timeframe == timeframe,
-            Signal.status.in_(list(OPEN_STATUSES)),
+            (Signal.status == "active") if filled else Signal.status.in_(list(OPEN_STATUSES)),
             Signal.symbol.notin_(tuple(CLUSTER_EXEMPT_SYMBOLS)),
+            *skip,
         )
     )
     open_n = int(open_q.scalar() or 0)
@@ -670,8 +702,9 @@ async def _count_direction_cluster(
             Signal.direction == direction,
             Signal.market_type == CLUSTER_MARKET,
             Signal.timeframe == timeframe,
-            Signal.created_at >= since,
+            (Signal.entry_filled_time if filled else Signal.created_at) >= since,
             Signal.symbol.notin_(tuple(CLUSTER_EXEMPT_SYMBOLS)),
+            *skip,
         )
     )
     recent_n = int(recent_q.scalar() or 0)
@@ -763,6 +796,7 @@ async def _same_setup_signal(session: AsyncSession, setup: CRTSetup, max_n: int 
             Signal.timeframe == (setup.timeframe or STRATEGY_4H),
             Signal.crt_bar_time == setup.crt_bar_time,
             Signal.purge_time == setup.purge_time,
+            *((Signal.entry_filled_time.is_not(None),) if LIMIT_COUNTS_FILLED_ONLY else ()),   # 03.12: bekleyen yer tutmaz
         ).order_by(Signal.id)
     )
     twins = result.scalars().all()
@@ -792,6 +826,35 @@ async def _same_setup_weakest_unfilled(session: AsyncSession, setup: CRTSetup) -
 def _same_setup_beats(score, rr, sig: Signal) -> bool:
     """Yeni setup (skor, RR) kayitli kopyadan kesin iyi mi -- once skor, esitlikte RR."""
     return (float(score or 0), float(rr or 0)) > (float(sig.bias_score or 0), float(sig.planned_rr or 0))
+
+
+async def _fill_limit_gate(session: AsyncSession, item, strategy: str, *, exclude_id: int | None = None) -> str | None:
+    """Dolum aninda limitler (03.12, LIMIT_COUNTS_FILLED_ONLY): "corr_open" (butun marketler) | "same_setup" |
+    "cluster_limit" (kripto) | None (dolabilir).
+
+    `item`: CRTSetup ya da bekleyen Signal (symbol, direction, timeframe, market_type, crt_bar_time, purge_time,
+    bias_score). Kurallar tespit kapisiyla ayni; yalniz dolmus islemler sayilir, kendisi (`exclude_id`) haric."""
+    if not LIMIT_COUNTS_FILLED_ONLY:
+        return None
+    corr = correlated_symbol(from_display_symbol(item.symbol)[0])
+    if corr is not None and await _has_open_signal_for_symbol(
+            session, to_display_symbol(corr), timeframe=strategy, filled_only=True):
+        return "corr_open"
+    if (item.market_type or "").lower() != CLUSTER_MARKET:
+        return None
+    cfg = STRATEGY_CFG.get(strategy, STRATEGY_CFG[STRATEGY_4H])
+    if SAME_SETUP_ONE_TRADE and await _same_setup_signal(session, item, int(cfg.get("same_setup_max", 1))) is not None:
+        return "same_setup"
+    if item.symbol in CLUSTER_EXEMPT_SYMBOLS or int(item.bias_score or 0) >= int(
+            cfg.get("cluster_exempt_score", CLUSTER_EXEMPT_MIN_SCORE)):
+        return None
+    open_n, recent_n = await _count_direction_cluster(
+        session, item.direction, timeframe=strategy, exclude_id=exclude_id,
+        window_hours=float(cfg.get("cluster_window_hours", CLUSTER_WINDOW_HOURS)))
+    if open_n >= int(cfg.get("cluster_open", MAX_SAME_DIRECTION_OPEN)) or recent_n >= int(
+            cfg.get("cluster_recent", MAX_SAME_DIRECTION_RECENT)):
+        return "cluster_limit"
+    return None
 
 
 def _liq_sweep_state(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str) -> dict | None:
@@ -993,11 +1056,12 @@ async def _has_open_signal_for_symbol(
     timeframe: str = STRATEGY_4H,
     *,
     exclude_id: int | None = None,
+    filled_only: bool = False,
 ) -> bool:
     q = select(Signal.id).where(
         Signal.symbol == symbol,
         Signal.timeframe == timeframe,
-        Signal.status.in_(list(OPEN_STATUSES)),
+        (Signal.status == "active") if filled_only else Signal.status.in_(list(OPEN_STATUSES)),
     )
     if exclude_id is not None:
         q = q.where(Signal.id != exclude_id)
@@ -1545,7 +1609,7 @@ async def _cancel_gated_notices(
 
 
 # 11.11 (kullanici): 1D'ye eklenen altcoinler icin potansiyel zinciri simdilik KAPALI (sinyal / WAITING normal gider).
-# 02.12 (kullanici, "sinyalleri kacirmayalim"): ACIK. Altcoinde WAITING esigi sinyal esigi (7) - 1 = 6 (`_pot_wait_min`).
+# 02.12 (kullanici, "sinyalleri kacirmayalim"): ACIK. Altcoinde WAITING esigi sinyal esigi - 1 (03.12: 6 - 1 = 5, `_pot_wait_min`).
 POT_ALTS_ENABLED = True
 POT_WAIT_MIN_ALT_1D = MIN_QUALITY_SCORE_1D_ALT - 1
 
@@ -2046,6 +2110,7 @@ def _waiting_event(
     *,
     close: float | None = None,
     bar_closed: bool = False,
+    near_tp: bool = True,
 ) -> str | None:
     """Bekleyen giris icin: 'invalidated' | 'fill' | 'missed' | 'near_tp' | None.
 
@@ -2053,6 +2118,7 @@ def _waiting_event(
     Fill ve missed iğnede. Ayni mumda entry+TP varsa fill; TP o mumda yazilmaz
     (mum ici sira bilinmez), bir sonraki mumdan itibaren degerlendirilir.
     'near_tp' (28.10): TP'ye degmedi ama giris -> TP yolunun PREFILL_TP_CANCEL_FRAC'ini gordu; 'missed' gibi iptal.
+    `near_tp=False` (03.12, 1D kacan setup): bu karari mum kapanisinda tespit verir (FVG'ye gecis ya da iptal).
     """
     if (
         REQUIRE_CRT_MID_INVALIDATION
@@ -2070,14 +2136,14 @@ def _waiting_event(
             return "fill"
         if high >= take_profit:
             return "missed"
-        if high >= near:
+        if near_tp and high >= near:
             return "near_tp"
     else:
         if high >= entry:
             return "fill"
         if low <= take_profit:
             return "missed"
-        if low <= near:
+        if near_tp and low <= near:
             return "near_tp"
     return None
 
@@ -2413,14 +2479,15 @@ def _resting_fill_ts(sig: Signal, df_ltf: pd.DataFrame | None, cfg: dict) -> dat
             c2_end = c2_open + timedelta(hours=float(cfg["c2_hours"]))
     for ts, row in work.iterrows():
         bar_ts = _as_utc(ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else ts)
-        if _bar_closed_before(bar_ts, sig.created_at, ltf):
+        if _bar_closed_before(bar_ts, sig.created_at, ltf) or _bar_closed_before(
+                bar_ts, getattr(sig, "entry_moved_at", None), ltf):
             continue
         high, low, close = float(row["high"]), float(row["low"]), float(row["close"])
         if sl is not None and _hits_sl(sig.direction, high, low, sl):
             return None
         ev = _waiting_event(
             sig.direction, high, low, entry, tp,
-            invalidation_level=inv, close=close, bar_closed=True,
+            invalidation_level=inv, close=close, bar_closed=True, near_tp=not _runaway_on(sig.timeframe),
         )
         if ev in ("invalidated", "missed", "near_tp"):
             return None
@@ -2434,6 +2501,64 @@ def _resting_fill_ts(sig: Signal, df_ltf: pd.DataFrame | None, cfg: dict) -> dat
             continue
         return bar_ts
     return None
+
+
+def _runaway_fvg_entry(
+    df_ltf: pd.DataFrame | None,
+    direction: str,
+    entry: float,
+    stop_loss: float,
+    take_profit: float,
+    cisd_time: datetime | None,
+    c2_from,
+    keep: float | None = None,
+) -> dict | None:
+    """Kacan setup (03.12, RUNAWAY_FVG_TFS): {"entry", "moved", "bar"} ya da None (gecis yok).
+
+    Yalniz KAPANMIS LTF mumlari. `entry` motorun kendi girisi. Giris onaydan sonra gorulduyse gecis yok (normal dolum yolu).
+    `keep`: emir daha once FVG'ye gecmisse o seviye -- yalniz fiyata daha yakin FVG onun yerini alir, derine inmez.
+    `bar`: karar verilen son kapanmis mum (emir ondan sonraki mumdan canli)."""
+    work = _closed_ltf_bars(df_ltf) if df_ltf is not None and not df_ltf.empty else None
+    if work is None or len(work) < 5 or cisd_time is None:
+        return None
+    sg = 1.0 if direction == "LONG" else -1.0
+    hi, lo = work["high"].to_numpy(float), work["low"].to_numpy(float)
+    close = sg * work["close"].to_numpy(float)
+    H, L = (hi, lo) if sg > 0 else (-lo, -hi)          # LONG uzayi
+    e0, sl, tp = sg * float(entry), sg * float(stop_loss), sg * float(take_profit)
+    if not sl < e0 < tp:
+        return None
+    n = len(work)
+    cb = int(work.index.searchsorted(_asof_index(work, cisd_time)))
+    a = int(work.index.searchsorted(_asof_index(work, c2_from))) if c2_from is not None else 0
+    if cb >= n or a > cb:
+        return None
+    if keep is None:
+        if cb + 1 < n and L[cb + 1:].min() <= e0:
+            return None                                # motorun girisine donmus -- normal dolum yolu
+        if H[cb:].max() < e0 + RUNAWAY_SWITCH_FRAC * (tp - e0):
+            return None
+    ext = a + int(np.argmin(L[a:cb + 1]))
+    best = None
+    for k in range(max(ext + 1, 1), n - 1):            # k = orta mum
+        f_lo, f_hi = H[k - 1], L[k + 1]
+        if f_hi <= f_lo or not e0 < f_hi < min(tp, close[-1]):
+            continue
+        s = max(0, k - 19)
+        if f_hi - f_lo < MIN_IFVG_GAP_RANGE_FRAC * float((H[s:k + 1] - L[s:k + 1]).mean()):
+            continue
+        if k + 2 < n and L[k + 2:].min() <= f_lo:
+            continue                                   # delinmis
+        if (tp - f_hi) / (f_hi - sl) < RUNAWAY_MIN_RR:
+            continue
+        if best is None or f_hi > best:
+            best = f_hi
+    bar = work.index[-1].to_pydatetime()
+    if keep is not None and (best is None or best <= sg * float(keep)):
+        return {"entry": float(keep), "moved": False, "bar": bar}
+    if best is None:
+        return None
+    return {"entry": float(sg * best), "moved": True, "bar": bar}
 
 
 def _keep_resting_entry(cisd, sig: Signal):
@@ -3570,7 +3695,7 @@ async def _detect_and_create_waiting_locked(
         await _gated("target_taken")
         return None
 
-    min_score = _min_score_for(cfg, strategy, bingx_symbol)   # 22.11: 1D altcoin 7
+    min_score = _min_score_for(cfg, strategy, bingx_symbol)   # 22.11-03.12 1D altcoin 7, sonra 6
     score_locked = _score_locked(existing_pending, setup)     # 30.11: WAITING sinyal skordan silinmez
     if int(setup.bias_score or 0) < min_score and score_locked:
         _log_score_lock(existing_pending, setup, strategy, setup.bias_score, min_score)
@@ -3661,7 +3786,8 @@ async def _detect_and_create_waiting_locked(
     corr = correlated_symbol(bingx_symbol)
     if corr is not None:
         corr_disp = to_display_symbol(corr)
-        if await _has_open_signal_for_symbol(session, corr_disp, timeframe=strategy):
+        # 03.12 (kullanici): bekleyen korele sinyal engellemez, yalniz dolmus islem; dolum aninda da bakilir.
+        if await _has_open_signal_for_symbol(session, corr_disp, timeframe=strategy, filled_only=LIMIT_COUNTS_FILLED_ONLY):
             _radar("corr_open", direction=setup.direction,
                        score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias,
                    smt=setup.smt_pair, pd=setup.pd_array)
@@ -3694,7 +3820,7 @@ async def _detect_and_create_waiting_locked(
         and existing_pending is None
     ):
         twin = await _same_setup_signal(session, setup, int(cfg.get("same_setup_max", 1)))
-        if twin is not None and SAME_SETUP_BEST_WINS:
+        if twin is not None and SAME_SETUP_BEST_WINS and not LIMIT_COUNTS_FILLED_ONLY:
             # 02.12: dolmamis en zayif kopyadan skorca geride degilse devam; RR esitligi kayit aninda (RR orada belli).
             weak = await _same_setup_weakest_unfilled(session, setup)
             if weak is not None and float(setup.bias_score or 0) >= float(weak.bias_score or 0):
@@ -3825,8 +3951,15 @@ async def _detect_and_create_waiting_locked(
     # -> CISD 0.9828; 09-26.09 loglarinda 8 vaka). Ters yonde, dokunulan mumda beliren
     # bolge girisi derinlestirip dolumu kaciriyordu. Emir yerinde kalir; SL/TP ve
     # asagidaki kapilar her zamanki gibi.
+    # 03.12: emir geride kalan FVG'ye gecmisse (1D kacan setup) bu iki blok calismaz -- kapilar motorun kendi girisiyle,
+    # FVG emri asagida `_runaway_fvg_entry` ile korunur.
+    fvg_pending = (
+        existing_pending is not None and _runaway_on(strategy)
+        and existing_pending.status == WAITING_STATUS and existing_pending.entry_model == "fvg"
+        and existing_pending.direction == setup.direction
+    )
     if (
-        existing_pending is not None
+        existing_pending is not None and not fvg_pending
         and existing_pending.status == WAITING_STATUS
         and existing_pending.direction == setup.direction
         and existing_pending.entry_price is not None
@@ -3846,7 +3979,7 @@ async def _detect_and_create_waiting_locked(
     # 00:00 TSI'de IFVG 4.488 -> BPR 4.529'a sessizce kaydi, fiyat 4.492'de dondu. Fiyata yaklasan tasima serbest;
     # SL/TP degistiyse (or. LIQ SWEPT yeni uc) setup'in yapisi degismistir, yeni giris gecerli.
     if (
-        existing_pending is not None
+        existing_pending is not None and not fvg_pending
         and existing_pending.status == WAITING_STATUS
         and existing_pending.direction == setup.direction
         and existing_pending.stop_loss is not None
@@ -3971,8 +4104,31 @@ async def _detect_and_create_waiting_locked(
         _as_utc(setup.purge_time) + timedelta(hours=float(cfg["c2_hours"]))
         if cfg.get("require_c2_closed") and setup.purge_time is not None else None
     )
-    if _near_tp_before_fill(df_ltf, setup.direction, cisd.entry_price, cisd.take_profit, tp_after,
-                            fill_from=near_fill_from):
+    runaway, base_entry, base_rr, base_model = None, None, None, None
+    if _runaway_on(strategy) and cisd.confirmed:
+        keep = None
+        if (fvg_pending and float(existing_pending.stop_loss) == float(cisd.stop_loss)
+                and float(existing_pending.take_profit) == float(cisd.take_profit)):
+            keep = float(existing_pending.entry_price)
+        resting = keep is not None and _resting_fill_ts(existing_pending, df_ltf, cfg) is not None
+        if resting:      # FVG emri son mumda doldu -- tasinmaz
+            runaway = {"entry": keep, "moved": False, "bar": None}
+        else:
+            runaway = await _cpu(
+                _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
+                cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep,
+            )
+    if runaway is not None:
+        base_entry, base_rr, base_model = cisd.entry_price, planned_rr, getattr(cisd, "entry_model", None) or "cisd"
+        cisd.entry_price, cisd.entry_model = runaway["entry"], "fvg"
+        planned_rr = _calc_planned_rr(cisd.entry_price, cisd.stop_loss, cisd.take_profit)
+        if runaway["moved"]:
+            cisd.zone_ready_time = runaway["bar"]       # emir bu mum kapaninca kondu; dolum sonraki mumdan
+        else:                                           # dolum aramasi `index > t`: emrin kondugu andaki mum da sayilir
+            moved = _as_utc(existing_pending.entry_moved_at) or _as_utc(existing_pending.created_at)
+            cisd.zone_ready_time = moved - pd.Timedelta(cfg["ltf"]).to_pytimedelta()
+    elif _near_tp_before_fill(df_ltf, setup.direction, cisd.entry_price, cisd.take_profit, tp_after,
+                              fill_from=near_fill_from):
         if existing_pending is not None:
             await _delete_pending(session, existing_pending, "near_tp")
         _radar("missed", reason="near_tp", direction=setup.direction,
@@ -4132,6 +4288,17 @@ async def _detect_and_create_waiting_locked(
     )
     if not can_wait:
         backfill_ts = None
+    if backfill_ts is not None:
+        lim = await _fill_limit_gate(session, setup, strategy, exclude_id=getattr(existing_pending, "id", None))
+        if lim is not None:   # 03.12: kota dolmus islemlerle dolu -- dolum yok
+            await _delete_pending(session, existing_pending, lim)
+            _radar(lim, direction=setup.direction,
+                   score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias, rr=planned_rr,
+                   entry=cisd.entry_price, sl=cisd.stop_loss, tp=cisd.take_profit,
+                   smt=setup.smt_pair, pd=setup.pd_array)
+            log.info("FILL BLOCKED (%s): %s %s entry %s", lim.upper(), setup.symbol, setup.direction, cisd.entry_price)
+            await _gated(lim)
+            return None
     # Bekleyen (waiting) kaydin girisine SON KAPANAN mum dokunduysa bu canli dolumdur;
     # tespit manage'den once calistigi icin backfill dalindan gecer. "Gecmis retest"
     # (BACKFILL FILL) yalniz daha eski mum ya da yeni kayit icin: eskiden hepsi oyle
@@ -4159,6 +4326,7 @@ async def _detect_and_create_waiting_locked(
         signal = existing_pending
         if status != "active" and prev_entry is not None and cisd.entry_price is not None                 and float(prev_entry) != float(cisd.entry_price):
             _ENTRY_MOVED_AT[existing_pending.id] = datetime.now(timezone.utc)
+            existing_pending.entry_moved_at = datetime.now(timezone.utc)   # 03.12: restart'ta da bilinsin
         if (
             prev_status == WAITING_STATUS
             and status == PENDING_STATUS
@@ -4257,7 +4425,14 @@ async def _detect_and_create_waiting_locked(
         score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias, rr=planned_rr,
         entry=cisd.entry_price, sl=cisd.stop_loss, tp=cisd.take_profit,
         smt=setup.smt_pair, pd=setup.pd_array,
+        **({"model": "fvg", "journal_base": (base_entry, base_rr, base_model)} if runaway is not None else {}),
     )
+    if runaway is not None and runaway["moved"]:
+        log.info("RUNAWAY FVG: %s %s giris %s (%s) -> FVG %s, RR %.2f (TP yolunun %%%.0f'i dolmadan goruldu).",
+                 setup.symbol, setup.direction, base_entry, base_model, cisd.entry_price, planned_rr or 0.0,
+                 RUNAWAY_SWITCH_FRAC * 100)
+        if existing_pending is not None and signal.status == WAITING_STATUS:
+            await _notify_entry_moved(signal)
 
     if backfill_ts is not None:
         if live_fill:
@@ -4291,6 +4466,15 @@ async def _detect_and_create_waiting_locked(
         await _notify_waiting(session, signal)
 
     return signal
+
+
+async def _notify_entry_moved(sig: Signal) -> None:
+    """Bekleyen emir geride kalan FVG'ye gecti (03.12) -- WAITING mesajina reply."""
+    try:
+        if tg_configured() and sig.tg_potential_id:
+            await send_signal_entry_moved(sig, reply_to=int(sig.tg_potential_id))
+    except Exception:
+        log.warning("entry moved notify failed for %s", getattr(sig, "symbol", "?"))
 
 
 async def _notify_waiting(session: AsyncSession, sig: Signal) -> None:
@@ -4388,7 +4572,7 @@ async def manage_symbol_on_price(
             # backfill'dir; burada yalnizca kayittan sonraki mumlar sayilir.
             if sig.status in (PENDING_STATUS, WAITING_STATUS) and (
                 _bar_closed_before(bar_ts, sig.created_at, mgmt_ltf)
-                or _bar_closed_before(bar_ts, _ENTRY_MOVED_AT.get(sig.id), mgmt_ltf)
+                or _bar_closed_before(bar_ts, _ENTRY_MOVED_AT.get(sig.id) or sig.entry_moved_at, mgmt_ltf)
             ):
                 continue
             if sig.status == PENDING_STATUS:
@@ -4505,6 +4689,7 @@ async def manage_symbol_on_price(
                     ),
                     close=close,
                     bar_closed=bar_closed,
+                    near_tp=not _runaway_on(sig.timeframe or timeframe),
                 )
                 if ev == "invalidated":
                     await record_event(
@@ -4582,6 +4767,33 @@ async def manage_symbol_on_price(
                     ):
                         continue
                 if ev == "fill":
+                    lim = await _fill_limit_gate(session, sig, sig.timeframe or timeframe, exclude_id=sig.id)
+                    if lim is not None:   # 03.12: kota dolmus islemlerle dolu -- bekleyen iptal
+                        await record_event(
+                            "cancelled", "Entry'ye gelindi ama limit dolu "
+                            + {"same_setup": "(ayni setup baska coinlerde islemde)", "corr_open": "(korele parite islemde)"}.get(
+                                lim, "(ayni yon kume limiti)"),
+                            symbol=sig.symbol, direction=sig.direction,
+                            market_type=sig.market_type, level="warning", session=session,
+                        )
+                        _set_radar(
+                            sig.symbol, sig.market_type, lim,
+                            direction=sig.direction, score=sig.bias_score,
+                            bias=sig.htf_bias, weekly_bias=sig.weekly_bias,
+                            entry=sig.entry_price,
+                            sl=sig.stop_loss, tp=sig.take_profit,
+                            c1=_near_c1(sig.direction, sig.key_level_low, sig.key_level_high),
+                            smt=sig.smt_pair, pd=sig.pd_array,
+                            c2_closed=sig.c2_closed,
+                            purge_time=sig.purge_time, crt_bar_time=sig.crt_bar_time,
+                            strategy=sig.timeframe or timeframe,
+                        )
+                        _note_deleted(sig, lim)
+                        await session.delete(sig)
+                        changed = True
+                        result["cancelled"].append(sig.symbol)
+                        log.info("FILL BLOCKED (%s): %s %s waiting entry removed.", lim.upper(), sig.symbol, sig.direction)
+                        continue
                     sig.status = "active"
                     sig.entry_filled_time = now
                     changed = True
@@ -5265,6 +5477,7 @@ async def _measure_prefill_runs(session, display_symbol: str, strategy: str, df_
             Signal.symbol == display_symbol, Signal.timeframe == strategy,
             Signal.entry_filled_time.is_not(None), Signal.entry_filled_time >= cutoff,
             Signal.prefill_run.is_(None),
+            func.coalesce(Signal.entry_model, "cisd") != "fvg",   # 03.12: kacan setup girisi tanim geregi >= %50 kosmus
         ))).scalars().all()
         if not sigs or df_ltf is None or len(df_ltf) < 2:
             return

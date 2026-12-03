@@ -26,6 +26,7 @@ _ENTRY_MODEL_LABELS = {
     "cisd": "CISD",
     "mss": "MSS",
     "bpr": "BPR",
+    "fvg": "FVG",
 }
 
 
@@ -213,6 +214,8 @@ _POTENTIAL_CANCEL_REASONS = {
     "liq_unswept": "liquidity not swept",
     "liq_broken": "CRT broken",
     "same_setup": "same setup on another coin",
+    "cluster_limit": "cluster limit",
+    "corr_open": "correlated open trade",
     "same_setup_swap": "better same setup on another coin",
 }
 
@@ -286,6 +289,21 @@ def _format_signal_waiting(sig: Signal, from_potential: bool = False) -> str:
         f"{_levels_line(sig.entry_price, sig.stop_loss, sig.take_profit, getattr(sig, 'entry_model', None) or 'cisd')}\n"
         f"RR {_rr_txt(sig.planned_rr)} · score {int(sig.bias_score or 0)}"
     )
+
+
+def _format_entry_moved(sig: Signal) -> str:
+    return (
+        f"{_dir_emoji(sig.direction)} <b>{sig.symbol} {_strategy_label(sig)} {sig.direction} · ENTRY MOVED</b>\n"
+        f"{_levels_line(sig.entry_price, sig.stop_loss, sig.take_profit, getattr(sig, 'entry_model', None) or 'cisd')}\n"
+        f"RR {_rr_txt(_plan_rr(sig))} · score {int(sig.bias_score or 0)}"
+    )
+
+
+async def send_signal_entry_moved(sig: Signal, reply_to: Optional[int] = None) -> Optional[int]:
+    """Bekleyen emir geride kalan FVG'ye gecti (03.12, 1D) -- WAITING mesajina reply."""
+    if not is_configured():
+        return None
+    return await _send_message(_format_entry_moved(sig), reply_to_message_id=reply_to)
 
 
 async def send_signal_waiting(sig: Signal, reply_to: Optional[int] = None) -> Optional[int]:
