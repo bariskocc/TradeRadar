@@ -229,13 +229,14 @@ PREFILL_TP_CANCEL_FRAC = 0.80
 # Kacan setupa geride kalan FVG'den giris (03.12, kullanici: "nasil daha fazla islem gelir" -- XLM 1D SHORT): yalniz 1D.
 # Fiyat motorun girisine donmeden giris -> TP yolunun %50'sini gittiyse emir, supurme ucundan beri olusmus, delinmemis,
 # fiyata EN YAKIN ayni yonlu LTF FVG'nin yakin ucuna gecer (entry_model = "fvg"); sonra daha yakin FVG olursa ona, asla
-# derine degil. SL ve TP ayni (C2 ucu / C1 ucu), bu giriste RR >= 1 (min RR 2 yalniz motorun kendi girisine). %80 goruldu
-# ve uygun FVG yoksa eski `near_tp` iptali (yalniz mum kapanisinda, tespitte). Portfoy oynatmasi (14.09-02.12): 52 -> 62
-# islem, +30.0 -> +35.6R. Dar stop (C1 / bacak ucu) portfoyde batti, 4H'te tutmadi. IZLEME "Kacan setupa geride kalan FVG'den
+# derine degil. SL ve TP ayni (C2 ucu / C1 ucu), bu giriste de RR >= 2 (03.12 aksam, kullanici: FET #298 RR 1.12
+# gelmemeliydi; sabah 1.0 ile acilmisti, XLM vakasi RR 1.04 artik dolmaz). %80 goruldu
+# ve uygun FVG yoksa eski `near_tp` iptali (yalniz mum kapanisinda, tespitte). Portfoy oynatmasi (14.09-02.12): 52 -> 55
+# islem, +30.0 -> +34.3R (RR >= 1 ile 62 / +35.6R). Dar stop (C1 / bacak ucu) portfoyde batti, 4H'te tutmadi. IZLEME "Kacan setupa geride kalan FVG'den
 # giris". Bos kume = kapali.
 RUNAWAY_FVG_TFS = frozenset({"1d"})
 RUNAWAY_SWITCH_FRAC = 0.50
-RUNAWAY_MIN_RR = 1.0
+RUNAWAY_MIN_RR = 2.0
 
 
 def _runaway_on(strategy: str | None) -> bool:
@@ -4108,7 +4109,9 @@ async def _detect_and_create_waiting_locked(
     if _runaway_on(strategy) and cisd.confirmed:
         keep = None
         if (fvg_pending and float(existing_pending.stop_loss) == float(cisd.stop_loss)
-                and float(existing_pending.take_profit) == float(cisd.take_profit)):
+                and float(existing_pending.take_profit) == float(cisd.take_profit)
+                # RR tabaninin altinda kalan emir korunmaz (03.12: taban 1 -> 2'den once konmus) -- motorun girisine doner
+                and (_calc_planned_rr(existing_pending.entry_price, cisd.stop_loss, cisd.take_profit) or 0) >= RUNAWAY_MIN_RR):
             keep = float(existing_pending.entry_price)
         resting = keep is not None and _resting_fill_ts(existing_pending, df_ltf, cfg) is not None
         if resting:      # FVG emri son mumda doldu -- tasinmaz
@@ -4433,6 +4436,10 @@ async def _detect_and_create_waiting_locked(
                  RUNAWAY_SWITCH_FRAC * 100)
         if existing_pending is not None and signal.status == WAITING_STATUS:
             await _notify_entry_moved(signal)
+    elif fvg_pending and runaway is None and signal.status == WAITING_STATUS:
+        log.info("RUNAWAY FVG BIRAKILDI: %s %s emir motorun girisine dondu: %s, RR %.2f",
+                 setup.symbol, setup.direction, cisd.entry_price, planned_rr or 0.0)
+        await _notify_entry_moved(signal)
 
     if backfill_ts is not None:
         if live_fill:
