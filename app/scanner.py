@@ -23,6 +23,7 @@ run_scan() ise manuel tetikleme / REST mutabakati icin ayni mantigi calistirir.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 from datetime import datetime, timedelta, timezone
@@ -253,6 +254,26 @@ MIN_STOP_PCT_BY_MARKET: dict[str, float] = {
 # cevirirken kabul edilen azami gecikme: fill'den sonra en fazla bu kadar
 # KAPANMIS LTF mumu olabilir. 5m->30dk, 15m->90dk, 1h->6sa. 0 => backfill kapali.
 MAX_BACKFILL_FILL_BARS = 6
+
+# 09.12 (kullanici, SUI 1D #342): YENI kayit gecmis dolumla active dogar ve fill'den bugune yeniden oynatmada islem
+# zaten kapanirsa (TP / SL / BE) sinyal ACILMAZ -- kayit olustugunda bitmis islem alinamazdi (SUI: dolum 15:00, BE 18:00,
+# sinyal 20:00'de dogdu, ACTIVE + sonuc ayni saniyede gitti). Radar/Journal `stale`, log `SKIPPED (DONE BEFORE SIGNAL)`,
+# kalici silme. Duyurulmus WAITING (mesaji gitmis) emrin gecmis dolumu muaf: o emir gercekten bekliyordu. False eski davranis.
+DONE_BEFORE_SIGNAL_SKIP = True
+
+# 09.12 (kullanici: "bildirimleri aninda alamaz miyim" -- WAITING'de limit emri konmus varsayiliyor): bekleyen sinyal fiyat
+# girise DEGDIGI AN dolar (forming LTF guncellemesi), ACTIVE o an gider; eskiden yalniz mum kapanisinda (1D'de 1 saate,
+# 4H'te 15 dk'ya kadar gecikme). Dolum mumunda yalniz orijinal SL (on_fill_bar, degismedi). Ayni mumda giris + SL: emir
+# dolup stop oldu sayilir (-1R) -- eskiden "dolmadan SL" diye silinirdi (gercekte limit emri dolup stop olur; Journal da
+# kayip sayiyordu). False eski davranis (dolum mum kapanisinda, ayni mumda SL = silme).
+FILL_ON_TOUCH = True
+# Yeniden oynatma sirasinda manage'in Telegram gonderimi susturulur (gorev bazinda; diger semboller etkilenmez).
+_TG_MUTED: contextvars.ContextVar[bool] = contextvars.ContextVar("_TG_MUTED", default=False)
+
+# 09.12 (kullanici, SUI 1D #342): as-of (dolum ani) skorunda HTF'in asof'ta henuz kapanmamis mumu (C2 / C3) asof'a kadarki
+# LTF mumlarindan yeniden kurulur. Eskiden mum SON haliyle okunuyordu: SUI'de ayni dolum 16:00-18:00 TSI skor 5 (missed_quality),
+# C2 sonra geri donunce 20:00'de skor 6 -> gecmis dolumla sinyal. False eski davranis.
+ASOF_HTF_FROM_LTF = True
 
 # Fill: LTF mum acilisindan sonra en az bu kadar sn bekle (anlik fill azaltir).
 MIN_FILL_BAR_AGE_SEC = 60
@@ -2369,6 +2390,36 @@ def _cut_asof(df: pd.DataFrame | None, asof: datetime | None) -> pd.DataFrame | 
     return df[df.index <= _asof_index(df, asof)]
 
 
+def _htf_asof_from_ltf(
+    htf: pd.DataFrame | None, ltf: pd.DataFrame | None, asof: datetime, htf_hours: float,
+) -> pd.DataFrame | None:
+    """As-of kesilmis HTF'in son mumu asof'ta henuz kapanmamissa onu asof'a kadarki LTF'ten kur (09.12).
+
+    `_cut_asof` mumu acilisina gore tutar ama degerleri SON halidir (gelecek bilgisi): SUI 1D #342'de dolum anindaki
+    C2 sonradan geri donunce as-of skor 5 -> 6 oldu. `ltf` zaten asof'a kesilmis (dolum mumu dahil); kova basi
+    `ltf_c2_start` (FX Pazar acilis barlari). LTF yoksa / pencerede mum yoksa dokunulmaz."""
+    if htf is None or htf.empty or ltf is None or ltf.empty or not htf_hours:
+        return htf
+    last = htf.index[-1]
+    end = pd.Timestamp(last) + pd.Timedelta(hours=float(htf_hours))
+    if end <= ltf.index[-1]:
+        return htf                       # son HTF mumu asof'tan once kapanmis
+    try:
+        start = _asof_index(ltf, fx_session.ltf_c2_start(last, htf_hours).to_pydatetime())
+    except Exception:
+        start = _asof_index(ltf, _as_utc(last.to_pydatetime() if hasattr(last, "to_pydatetime") else last))
+    win = ltf[ltf.index >= start]
+    if win.empty:
+        return htf
+    out = htf.copy()
+    out.iloc[-1, out.columns.get_loc("high")] = float(win["high"].max())
+    out.iloc[-1, out.columns.get_loc("low")] = float(win["low"].min())
+    out.iloc[-1, out.columns.get_loc("close")] = float(win["close"].iloc[-1])
+    if "volume" in out.columns and "volume" in win.columns:
+        out.iloc[-1, out.columns.get_loc("volume")] = float(win["volume"].sum())
+    return out
+
+
 def _retest_side_ok(direction: str, row, entry: float) -> bool:
     """Dolum mumu girise retest tarafindan mi geldi? (29.11, kullanici -- LINK 1D #252)
 
@@ -2630,6 +2681,11 @@ def _quality_score_asof(
     """
     htf = _cut_asof(df_htf, asof)
     ltf = _cut_asof(df_ltf, asof)
+    if ASOF_HTF_FROM_LTF and strategy != STRATEGY_1W:
+        try:
+            htf = _htf_asof_from_ltf(htf, ltf, asof, (STRATEGY_CFG.get(strategy) or {}).get("c2_hours"))
+        except Exception:                # (or. tz uyumsuz index) -- eski davranis: mum son haliyle
+            log.debug("as-of HTF yeniden kurma hata %s", symbol, exc_info=True)
     d1 = _cut_asof(df_1d, asof)
     # asof aninda henuz kapanmamis gun dusulur (02.10). Yoksa asof'un gunu, gun
     # bitince "kapanmis" sayilip bias'a asof SONRASI veriyle giriyordu: ONDO 4H
@@ -4172,6 +4228,15 @@ async def _detect_and_create_waiting_locked(
         zr = getattr(cisd, "zone_ready_time", None)
         if zr is not None and fill_from is not None and _as_utc(zr) > _as_utc(fill_from):
             fill_from = zr
+        # 09.12 (ETC 4H #348): kayitli bekleyen sinyalin emrine KAYITTAN (ve giris tasimasindan) once kapanmis mum
+        # dokunamaz -- manage'in `_bar_closed_before` kurali. Eskiden RESTING ENTRY eski girisi korurken bolgenin
+        # olusma zamanini tasimiyordu; arama CISD'den basladi, emir 13:00'te kondu, dolum 11:45 mumuna yazildi.
+        if existing_pending is not None and existing_pending.status in (WAITING_STATUS, PENDING_STATUS):
+            bar = pd.Timedelta(cfg["ltf"]).to_pytimedelta()
+            for t in (existing_pending.created_at, getattr(existing_pending, "entry_moved_at", None)):
+                g = _as_utc(t)
+                if g is not None and (fill_from is None or g - bar > _as_utc(fill_from)):
+                    fill_from = g - bar
         fill_ts = _first_post_cisd_fill_ts(
             df_ltf, setup.direction, cisd.entry_price,
             cisd.stop_loss, cisd.take_profit, fill_from,
@@ -4313,6 +4378,8 @@ async def _detect_and_create_waiting_locked(
         and existing_pending.status == WAITING_STATUS
         and backfill_ts == _last_closed_ltf_ts(df_ltf)
     )
+    # WAITING mesaji gitmis (duyurulmus) emir: gecmis dolumu gercek islemdir, "bitmis dogdu" kurali uygulanmaz.
+    announced = existing_pending is not None and existing_pending.status == WAITING_STATUS
     # Gecmis retest dogrulandiysa sinyal dogrudan active dogar (entry_filled_time
     # o retest mumudur); aksi halde normal waiting/pending.
     if backfill_ts is not None:
@@ -4452,6 +4519,40 @@ async def _detect_and_create_waiting_locked(
                 "BACKFILL FILL: %s %s entry %s @ %s (gecmis retest, ihlal=%s)",
                 setup.symbol, setup.direction, cisd.entry_price, backfill_ts, breach_ts,
             )
+        if DONE_BEFORE_SIGNAL_SKIP and not announced:
+            # 09.12: once Telegram'siz yeniden oynat; islem kayittan once bittiyse sinyal yok (SUI 1D #342).
+            tok = _TG_MUTED.set(True)
+            try:
+                await _replay_after_fill(session, setup.symbol, df_ltf, backfill_ts, strategy)
+            finally:
+                _TG_MUTED.reset(tok)
+            try:
+                await session.refresh(signal)
+            except Exception:            # yeniden oynatmada silindiyse (olagan disi) -- acilacak sinyal yok
+                return None
+            if signal.result is not None or signal.status != "active":
+                log.info(
+                    "SKIPPED (DONE BEFORE SIGNAL): %s %s entry %s dolum %s, islem kayittan once bitti (%s %+.2fR).",
+                    setup.symbol, setup.direction, cisd.entry_price, backfill_ts,
+                    signal.exit_reason or signal.result, float(signal.rr_value or 0.0),
+                )
+                await _delete_pending(session, signal, "stale")
+                _radar("stale", direction=setup.direction,
+                       score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias, rr=planned_rr,
+                       entry=cisd.entry_price, sl=cisd.stop_loss, tp=cisd.take_profit,
+                       smt=setup.smt_pair, pd=setup.pd_array)
+                await _gated("stale")
+                return None
+            if tg_configured():
+                try:
+                    mid = await send_signal_active(signal)
+                    if mid:
+                        signal.tg_message_id = mid
+                        await session.commit()
+                except Exception:
+                    log.warning("telegram send failed for %s", signal.symbol)
+            backfill_ts = None          # yeniden oynatma yapildi; asagidaki eski yol atlanir
+    if backfill_ts is not None:
         if tg_configured():
             try:
                 mid = await send_signal_active(signal)
@@ -4484,6 +4585,12 @@ async def _notify_entry_moved(sig: Signal) -> None:
         log.warning("entry moved notify failed for %s", getattr(sig, "symbol", "?"))
 
 
+# 09.12 (kullanici): WAITING mesaji gitmez -- dolum artik girise degdigi an (FILL_ON_TOUCH), ACTIVE aninda geliyor,
+# bekleyen sinyaller kalabalik yapmasin. Mesaj id'si olmadigi icin dolmadan silinme (CANCELLED) ve ENTRY MOVED da gitmez.
+# Setup'in potansiyel zinciri mesaj attiysa (POTENTIAL ACTIVE) ACTIVE / sonuc o mesaja reply olur. True = eski davranis.
+WAITING_MESSAGE = False
+
+
 async def _notify_waiting(session: AsyncSession, sig: Signal) -> None:
     """waiting_entry bildirimi (tum stratejiler) -- sinyal basina bir kez (`tg_potential_id` / `_state`)."""
     try:
@@ -4501,11 +4608,17 @@ async def _notify_waiting(session: AsyncSession, sig: Signal) -> None:
                 log.warning("potential notice lookup failed for %s", sig.symbol)
             if notice is not None and notice.cancelled:
                 notice = None
-        if not tg_configured():
+        if not tg_configured() or not WAITING_MESSAGE:
             # /potential-signals durumu Telegram'a bagli olmasin.
+            dirty = False
             if notice is not None and notice.state != "signal":
                 notice.state = "signal"
                 notice.updated_at = datetime.now(timezone.utc)
+                dirty = True
+            if tg_configured() and notice is not None and notice.tg_message_id:
+                sig.tg_potential_id = int(notice.tg_message_id)   # ACTIVE zincirin mesajina reply
+                dirty = True
+            if dirty:
                 await session.commit()
             return
         reply_to = int(notice.tg_message_id) if (notice is not None and notice.tg_message_id) else None
@@ -4544,7 +4657,8 @@ async def manage_symbol_on_price(
 
     `candle_ts`: degerlendirilen LTF mumunun acilis zamani. Waiting fill/missed
     icin zorunlu; CISD onay mumundan sonraki mumlar haricinde fill yapilmaz.
-    `bar_closed`: True ise (kapanmis LTF mumu) fill serbest; forming mumda fill yok.
+    `bar_closed`: kapanmis LTF mumu mu. 09.12'den beri (FILL_ON_TOUCH) forming mumda da fill;
+    False iken eski kural (yalniz kapanmis mumda).
     `ts`: olay zamani (fill/duration kaydi); yoksa utcnow.
     `timeframe`: '4h'→15m, '1d'→1h, '1h'→5m.
     """
@@ -4660,7 +4774,19 @@ async def manage_symbol_on_price(
                     if sig.initial_stop_loss is not None
                     else (float(sig.stop_loss) if sig.stop_loss is not None else None)
                 )
-                if sl_lvl is not None and _hits_sl(sig.direction, high, low, sl_lvl):
+                mgmt_cfg = STRATEGY_CFG.get(timeframe, STRATEGY_CFG[STRATEGY_4H])
+                # Emir bu mumda canli miydi? require_c2_closed'da mum C2 kapanisindan sonra acilmali (asagidaki dolum kurali).
+                order_live = True
+                if mgmt_cfg.get("require_c2_closed"):
+                    c2_open = _as_utc(sig.purge_time)
+                    order_live = bool(sig.c2_closed) and not (
+                        c2_open is not None and bar_ts is not None
+                        and bar_ts < c2_open + timedelta(hours=float(mgmt_cfg["c2_hours"]))
+                    )
+                sl_hit = sl_lvl is not None and _hits_sl(sig.direction, high, low, sl_lvl)
+                # 09.12 FILL_ON_TOUCH: SL giristen otede -- fiyat SL'ye giderken girisi gecti, canli limit emri doldu ve stop
+                # oldu (-1R). Asagida dolum yoluna duser, dolum mumunda yalniz SL -> kayip. Emir canli degilse eski silme.
+                if sl_hit and not (FILL_ON_TOUCH and order_live):
                     await record_event(
                         "cancelled", "Entry dolmadan SL gecildi",
                         symbol=sig.symbol, direction=sig.direction,
@@ -4687,7 +4813,7 @@ async def manage_symbol_on_price(
                         sig.symbol, sig.direction, sl_lvl,
                     )
                     continue
-                ev = _waiting_event(
+                ev = "fill" if sl_hit else _waiting_event(
                     sig.direction, high, low,
                     float(sig.entry_price), float(sig.take_profit),
                     invalidation_level=(
@@ -4756,10 +4882,9 @@ async def manage_symbol_on_price(
                     log.info("MISSED (%s): %s %s waiting entry removed.",
                              "TP BEFORE FILL" if ev == "missed" else "NEAR TP BEFORE FILL", sig.symbol, sig.direction)
                     continue
-                # Fill yalnizca kapanmis LTF mumunda.
-                if ev == "fill" and not bar_closed:
+                # Fill eskiden yalnizca kapanmis LTF mumunda; 09.12'den beri girise degdigi an (FILL_ON_TOUCH).
+                if ev == "fill" and not bar_closed and not FILL_ON_TOUCH:
                     continue
-                mgmt_cfg = STRATEGY_CFG.get(timeframe, STRATEGY_CFG[STRATEGY_4H])
                 if ev == "fill" and mgmt_cfg.get("require_c2_closed"):
                     if not sig.c2_closed:
                         continue
@@ -4802,16 +4927,22 @@ async def manage_symbol_on_price(
                         log.info("FILL BLOCKED (%s): %s %s waiting entry removed.", lim.upper(), sig.symbol, sig.direction)
                         continue
                     sig.status = "active"
-                    sig.entry_filled_time = now
+                    # Dolum mumunun ACILIS zamani (her dolum yolunda ayni; on_fill_bar buna bakar). Forming yolunda
+                    # `ts` verilmez -- duvar saati yazilsaydi sonraki mum da "dolum mumu" sayilirdi.
+                    sig.entry_filled_time = bar_ts or now
                     changed = True
                     activated.append(sig)
                     result["activated"].append(sig)
                     await record_event(
-                        "filled", f"Entry {sig.entry_price} dolduruldu (kapanis retest)",
+                        "filled",
+                        f"Entry {sig.entry_price} dolduruldu (kapanis retest)" if bar_closed
+                        else f"Entry {sig.entry_price} dolduruldu (canli dokunus)",
                         symbol=sig.symbol, direction=sig.direction,
                         market_type=sig.market_type, level="success", session=session,
                     )
-                    log.info("FILLED: %s %s entry %s (closed bar)", sig.symbol, sig.direction, sig.entry_price)
+                    log.info("FILLED: %s %s entry %s (%s)%s", sig.symbol, sig.direction, sig.entry_price,
+                             "closed bar" if bar_closed else "live touch",
+                             " + SL ayni mumda" if sl_hit else "")
                     # continue YOK: active dalina duser, ama dolum mumunda yalnizca
                     # SL degerlendirilir (on_fill_bar); TP bir sonraki mumda.
                 else:
@@ -5156,7 +5287,7 @@ async def manage_symbol_on_price(
 
     if changed:
         await session.commit()
-        if tg_configured():
+        if tg_configured() and not _TG_MUTED.get():
             tg_changed = False
             # Aktif olan sinyaller: mesaji gonder, message_id'yi sakla (reply icin).
             for sig in activated:
@@ -5628,13 +5759,13 @@ async def on_price_update(
     store: object,
     ltf: str = "15m",
 ) -> None:
-    """BingX WS: forming mum guncellemesi (aktif TP/SL/trail; fill yok)."""
+    """BingX WS: forming mum guncellemesi -- bekleyen emrin dolumu (09.12, FILL_ON_TOUCH) + aktif TP/SL/BE."""
     display_symbol = to_display_symbol(bingx_symbol)
     if ltf == "5m":
         strategies = [STRATEGY_1H]
     elif ltf == "1h":
         # 1W'nin LTF'si 4h ama forming 4h mesaji yok (seansta 1H'ten sentez): aktif 1W islemin
-        # TP/SL/BE'si 1h forming mumlariyla izlenir -- fiyat ayni, yalniz daha sik. Fill yok.
+        # TP/SL/BE'si 1h forming mumlariyla izlenir -- fiyat ayni, yalniz daha sik.
         strategies = [STRATEGY_1D, STRATEGY_1W]
     else:
         strategies = [STRATEGY_4H]
