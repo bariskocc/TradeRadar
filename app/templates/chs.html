@@ -1,0 +1,320 @@
+{% extends "base.html" %}
+
+{% block title %}TradeRadar - CHS{% endblock %}
+
+{# 06.12 (kullanici): CHS -- CHoCH + Sweep + FVG, olcum modu (sinyal / Telegram yok). Veri app/chs_pages.py.
+   Renk siniflari (Tailwind taramasi icin): bg-amber-500/15 text-amber-400 bg-blue-500/15 text-blue-400 bg-green-500/15
+   text-green-400 bg-red-500/15 text-red-400 bg-gray-500/15 text-gray-400 text-gray-500 #}
+{% macro rfmt(v) %}{% if v is none %}—{% else %}{{ '%+.2f'|format(v) }}R{% endif %}{% endmacro %}
+{% macro rcls(v) %}{% if v is not none and v > 0 %}text-green-400{% elif v is not none and v < 0 %}text-red-400{% else %}text-gray-300{% endif %}{% endmacro %}
+{% macro pct(v) %}{% if v is none %}—{% else %}{{ '%.0f'|format(v) }}%{% endif %}{% endmacro %}
+{% macro emab(ema, ok) %}{% if ema == 0 %}<span class="text-gray-500" title="Not enough 1D data">—</span>{% elif ok %}<span class="text-green-400" title="Trade direction matches 1D close vs EMA20">✓</span>{% else %}<span class="text-red-400" title="Against 1D EMA20">✗</span>{% endif %}{% endmacro %}
+
+{% macro statcells(g) %}
+{% if g %}
+<td class="px-2 py-1.5 text-xs text-right text-gray-300">{{ g.wins + g.losses }}</td>
+<td class="px-2 py-1.5 text-[11px] whitespace-nowrap"><span class="text-green-400">{{ g.wins }}W</span> <span class="text-red-400">{{ g.losses }}L</span></td>
+<td class="px-2 py-1.5 text-xs text-right text-gray-300">{{ pct(g.win_rate) }}</td>
+<td class="px-2 py-1.5 text-xs text-right font-semibold whitespace-nowrap {{ rcls(g.total_r) }}">{{ rfmt(g.total_r) }}</td>
+<td class="px-2 py-1.5 text-xs text-right whitespace-nowrap {{ rcls(g.avg_r) }}">{{ rfmt(g.avg_r) }}</td>
+{% else %}
+<td class="px-2 py-1.5 text-xs text-right text-gray-600" colspan="5">—</td>
+{% endif %}
+{% endmacro %}
+
+{% macro both_table(title, rows) %}
+<div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden">
+    <h3 class="px-4 py-2.5 border-b border-dark-600 text-xs font-semibold text-gray-500 uppercase tracking-wider">{{ title }}</h3>
+    <div class="overflow-x-auto">
+    <table class="w-full">
+        <thead>
+            <tr class="text-[10px] text-gray-500">
+                <th class="px-2 pt-1.5 text-left font-semibold" rowspan="2"></th>
+                <th class="px-2 pt-1.5 text-right font-semibold" rowspan="2">ORDERS</th>
+                <th class="px-2 pt-1.5 text-center font-semibold border-l border-dark-600" colspan="5">ALL</th>
+                <th class="px-2 pt-1.5 text-center font-semibold border-l border-dark-600 text-green-400" colspan="5">WITH 1D EMA20</th>
+            </tr>
+            <tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                {% for _ in range(2) %}
+                <th class="px-2 py-1 text-right font-semibold {% if loop.first %}border-l{% else %}border-l{% endif %} border-dark-600">TRADES</th>
+                <th class="px-2 py-1 text-left font-semibold">W / L</th>
+                <th class="px-2 py-1 text-right font-semibold">WR</th>
+                <th class="px-2 py-1 text-right font-semibold">R</th>
+                <th class="px-2 py-1 text-right font-semibold">AVG</th>
+                {% endfor %}
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-dark-700">
+            {% for g in rows %}
+            <tr>
+                <td class="px-2 py-1.5 text-xs text-white whitespace-nowrap">{{ g.label }}</td>
+                <td class="px-2 py-1.5 text-xs text-right text-gray-400">{{ g.unfiltered.n }}</td>
+                {{ statcells(g.unfiltered) }}
+                {{ statcells(g.ema) }}
+            </tr>
+            {% else %}
+            <tr><td colspan="12" class="px-3 py-4 text-center text-xs text-gray-600">—</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+{% endmacro %}
+
+{% block body %}
+<div class="flex h-full">
+
+    {% include 'sidebar.html' %}
+
+    <main class="flex-1 overflow-auto">
+        <div class="p-3 md:p-6">
+            <div class="mb-4">
+                <h1 class="text-xl font-bold text-white">CHS — CHoCH · Sweep · FVG</h1>
+                <p class="text-sm text-gray-500 mt-0.5">Measurement only: no signals, no Telegram. 15m · BTC/ETH + FX / metal / index / oil.
+                    CHoCH → sweep of an internal swing after it → limit at the first FVG · SL sweep extreme · TP structural high/low. Flat TP/SL, no BE.</p>
+            </div>
+
+            <!-- Gorunum sekmeleri -->
+            <div class="flex items-center gap-1 mb-4">
+                {% for key, lab in [('signals', 'Signals'), ('radar', 'Radar'), ('stats', 'Stats')] %}
+                <a href="/chs?view={{ key }}&{{ filter_qs }}" class="px-4 py-2 rounded-lg text-sm font-medium transition
+                    {% if chs_view == key %}bg-accent-blue text-white{% else %}bg-dark-800 text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">{{ lab }}</a>
+                {% endfor %}
+            </div>
+
+            {% if chs_view != 'radar' %}
+            <!-- Filtreler -->
+            <form method="GET" action="/chs" class="mb-4 p-4 bg-dark-800 rounded-xl border border-dark-600">
+                <input type="hidden" name="view" value="{{ chs_view }}">
+                {% if chs_view == 'signals' %}<input type="hidden" name="tab" value="{{ tab }}">{% endif %}
+                <div class="flex flex-wrap items-end gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">MARKET</label>
+                        <select name="market" class="w-32 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All'), ('crypto', 'Crypto'), ('fx', 'FX'), ('metal', 'Metal'), ('index', 'Index'), ('oil', 'Oil')] %}
+                            <option value="{{ key }}" {% if market == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">DIRECTION</label>
+                        <select name="direction" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All'), ('LONG', 'Long'), ('SHORT', 'Short')] %}
+                            <option value="{{ key }}" {% if direction == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">1D EMA20</label>
+                        <select name="ema" class="w-32 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All'), ('ok', 'With trend'), ('against', 'Against')] %}
+                            <option value="{{ key }}" {% if ema == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">ORIGIN</label>
+                        <select name="origin" class="w-32 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, lab in [('all', 'All'), ('live', 'Live'), ('backfill', 'Backfill')] %}
+                            <option value="{{ key }}" {% if origin == key %}selected{% endif %}>{{ lab }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">ORDER FROM (TSİ)</label>
+                        <input type="date" name="date_from" value="{{ date_from }}" class="px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                    </div>
+                    <button type="submit" class="px-5 py-2 bg-accent-blue hover:bg-accent-blue/80 text-white text-sm font-medium rounded-lg transition">Filter</button>
+                    <a href="/chs?view={{ chs_view }}&date_from=" class="px-3 py-2 text-sm text-gray-400 hover:text-white">All dates</a>
+                </div>
+            </form>
+            {% endif %}
+
+            {% if chs_view == 'signals' %}
+            {% set t = summary %}
+            <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Total R</p>
+                    <p class="text-2xl font-bold mt-1 {{ rcls(t.total_r) }}">{{ rfmt(t.total_r) }}</p>
+                    <p class="text-[11px] text-gray-500">{% if t.avg_r is not none %}{{ rfmt(t.avg_r) }} per trade{% endif %}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Trades</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.wins + t.losses }}</p>
+                    <p class="text-[11px]"><span class="text-green-400">{{ t.wins }}W</span> <span class="text-red-400">{{ t.losses }}L</span> · WR {{ pct(t.win_rate) }}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Orders</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.n }}</p>
+                    <p class="text-[11px] text-gray-500">fill rate {{ pct(t.fill_rate) }} · avg RR {% if t.avg_rr is not none %}{{ '%.2f'|format(t.avg_rr) }}{% else %}—{% endif %}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Open now</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.active }}</p>
+                    <p class="text-[11px] text-amber-400">{{ t.waiting }} waiting entry</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider">Not filled</p>
+                    <p class="text-2xl font-bold mt-1 text-white">{{ t.missed + t.expired }}</p>
+                    <p class="text-[11px] text-gray-500">{{ t.missed }} TP before fill · {{ t.expired }} expired</p>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1 mb-3">
+                {% for key, lab in [('all', 'All'), ('open', 'Open'), ('waiting', 'Waiting'), ('active', 'Active'), ('closed', 'Closed')] %}
+                <a href="/chs?view=signals&tab={{ key }}&{{ filter_qs }}" class="px-3 py-1.5 rounded-lg text-sm font-medium transition
+                    {% if tab == key %}bg-accent-blue text-white{% else %}bg-dark-800 text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">{{ lab }} <span class="ml-1 text-xs opacity-70">{{ counts[key] }}</span></a>
+                {% endfor %}
+            </div>
+
+            <section class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden">
+                <div class="overflow-x-auto">
+                <table class="w-full">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-xs text-gray-500">
+                            <th class="px-3 py-2 text-left font-semibold">PAIR</th>
+                            <th class="px-3 py-2 text-left font-semibold">DIR</th>
+                            <th class="px-3 py-2 text-left font-semibold">STATUS</th>
+                            <th class="px-3 py-2 text-center font-semibold" title="1D close vs EMA20 at order time (tag only, not a filter)">EMA</th>
+                            <th class="px-3 py-2 text-left font-semibold" title="FVG candle (order placed at its close). Tooltip: CHoCH / swept swing / sweep">ORDER</th>
+                            <th class="px-3 py-2 text-right font-semibold">ENTRY</th>
+                            <th class="px-3 py-2 text-right font-semibold">SL</th>
+                            <th class="px-3 py-2 text-right font-semibold">TP</th>
+                            <th class="px-3 py-2 text-right font-semibold">RR</th>
+                            <th class="px-3 py-2 text-right font-semibold">PRICE</th>
+                            <th class="px-3 py-2 text-right font-semibold" title="Active: live R · waiting: distance to entry in R">LIVE</th>
+                            <th class="px-3 py-2 text-right font-semibold">RESULT</th>
+                            <th class="px-3 py-2 text-left font-semibold">FILLED</th>
+                            <th class="px-3 py-2 text-left font-semibold">CLOSED</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for r in rows %}
+                        <tr class="hover:bg-dark-700/40">
+                            <td class="px-3 py-2 text-sm text-white whitespace-nowrap">{{ fmt_ui_symbol(r.symbol) }}
+                                <span class="text-[10px] text-gray-500 ml-1">{{ r.market_label }}</span>
+                                {% if r.backfill %}<span class="text-[10px] text-gray-500 ml-1" title="Order formed before this server start">bf</span>{% endif %}</td>
+                            <td class="px-3 py-2 text-xs font-semibold {% if r.direction == 'LONG' %}text-green-400{% else %}text-red-400{% endif %}">{{ r.direction }}</td>
+                            <td class="px-3 py-2"><span class="px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap {{ r.status_cls }}">{{ r.status_label }}</span></td>
+                            <td class="px-3 py-2 text-center text-sm">{{ emab(r.ema, r.ema_ok) }}</td>
+                            <td class="px-3 py-2 text-xs text-gray-300 whitespace-nowrap" title="CHoCH {{ r.choch }} @ {{ r.choch_level|fmt_price }} · swept swing {{ r.liq }} @ {{ r.liq_level|fmt_price }} · sweep {{ r.sweep }} · FVG {{ r.fvg_low|fmt_price }}–{{ r.fvg_high|fmt_price }}">{{ r.fvg }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-white">{{ r.entry|fmt_price }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-red-400">{{ r.sl|fmt_price }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-green-400">{{ r.tp|fmt_price }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ '%.2f'|format(r.rr) }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{% if r.price is not none %}{{ r.price|fmt_price }}{% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap">
+                                {% if r.live_r is not none %}<span class="{{ rcls(r.live_r) }}">{{ rfmt(r.live_r) }}</span>
+                                {% elif r.dist_r is not none %}<span class="text-gray-400">{{ '%.2f'|format(r.dist_r) }}R away</span>
+                                {% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right font-semibold whitespace-nowrap {{ rcls(r.result_r) }}">{{ rfmt(r.result_r) if r.result_r is not none else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ r.filled or '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ r.closed or '—' }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="14" class="px-3 py-8 text-center text-sm text-gray-500">No CHS orders for these filters yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+            </section>
+            <p class="text-[11px] text-gray-500 mt-2">Order expires 100 candles (25 h) after the FVG without a fill. On the fill candle only SL counts; SL and TP on the same candle → SL. "bf" = formed before this server start (computed from history).</p>
+
+            {% elif chs_view == 'stats' %}
+            {% set a = stats.total %}{% set b = stats.total_ema %}
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+                {% for title, t, cls in [('All orders', a, 'text-white'), ('With 1D EMA20 only', b, 'text-green-400')] %}
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-[10px] uppercase tracking-wider font-semibold {{ cls }}">{{ title }}</p>
+                    <div class="grid grid-cols-4 gap-2 mt-2">
+                        <div><p class="text-[10px] text-gray-500">TOTAL R</p><p class="text-xl font-bold {{ rcls(t.total_r) }}">{{ rfmt(t.total_r) }}</p></div>
+                        <div><p class="text-[10px] text-gray-500">PER TRADE</p><p class="text-xl font-bold {{ rcls(t.avg_r) }}">{{ rfmt(t.avg_r) }}</p></div>
+                        <div><p class="text-[10px] text-gray-500">TRADES</p><p class="text-xl font-bold text-white">{{ t.wins + t.losses }}</p>
+                            <p class="text-[11px]"><span class="text-green-400">{{ t.wins }}W</span> <span class="text-red-400">{{ t.losses }}L</span></p></div>
+                        <div><p class="text-[10px] text-gray-500">WIN RATE</p><p class="text-xl font-bold text-white">{{ pct(t.win_rate) }}</p>
+                            <p class="text-[11px] text-gray-500">{{ t.n }} orders · fill {{ pct(t.fill_rate) }}</p></div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+
+            <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden mb-4">
+                <h3 class="px-4 py-2.5 border-b border-dark-600 text-xs font-semibold text-gray-500 uppercase tracking-wider">1D EMA20 tag</h3>
+                <table class="w-full">
+                    <thead><tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                        <th class="px-2 py-1.5 text-left font-semibold"></th><th class="px-2 py-1.5 text-right font-semibold">ORDERS</th>
+                        <th class="px-2 py-1.5 text-right font-semibold">TRADES</th><th class="px-2 py-1.5 text-left font-semibold">W / L</th>
+                        <th class="px-2 py-1.5 text-right font-semibold">WR</th><th class="px-2 py-1.5 text-right font-semibold">R</th><th class="px-2 py-1.5 text-right font-semibold">AVG</th>
+                    </tr></thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for g in stats.ema_split %}
+                        <tr><td class="px-2 py-1.5 text-xs text-white">{{ g.label }}</td><td class="px-2 py-1.5 text-xs text-right text-gray-400">{{ g.n }}</td>{{ statcells(g) }}</tr>
+                        {% else %}<tr><td colspan="7" class="px-3 py-4 text-center text-xs text-gray-600">—</td></tr>{% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 mb-4">
+                {{ both_table('Market', stats.by_market) }}
+                {{ both_table('Direction', stats.by_dir) }}
+                {{ both_table('Planned RR', stats.by_rr) }}
+                {{ both_table('Origin', stats.by_origin) }}
+            </div>
+            <div class="mb-4">{{ both_table('Weeks (trade closed, Monday TSİ)', stats.weeks) }}</div>
+            <div class="mb-4">{{ both_table('Pairs', stats.by_symbol) }}</div>
+            <p class="text-[11px] text-gray-500">R = flat TP/SL (no partial, no BE). Win rate = W / (W + L). Unfilled orders are 0R and stay out of the averages.
+                Research before going live (Sep–Dec backtest): the model alone was ~0 R/trade; the 1D EMA20 tag added edge mostly by removing counter-trend trades — this page checks whether that holds live.</p>
+
+            {% else %}
+            <section class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden">
+                <div class="overflow-x-auto">
+                <table class="w-full">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-xs text-gray-500">
+                            <th class="px-3 py-2 text-left font-semibold">PAIR</th>
+                            <th class="px-3 py-2 text-left font-semibold" title="Direction of the last 15m structure break">TREND</th>
+                            <th class="px-3 py-2 text-left font-semibold">LONG SETUP</th>
+                            <th class="px-3 py-2 text-left font-semibold">SHORT SETUP</th>
+                            <th class="px-3 py-2 text-right font-semibold">ORDERS</th>
+                            <th class="px-3 py-2 text-right font-semibold">LAST</th>
+                            <th class="px-3 py-2 text-left font-semibold">LAST CANDLE</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for r in radar %}
+                        <tr class="hover:bg-dark-700/40 align-top">
+                            <td class="px-3 py-2 text-sm text-white whitespace-nowrap">{{ fmt_ui_symbol(r.symbol) }} <span class="text-[10px] text-gray-500 ml-1">{{ r.market_label }}</span></td>
+                            {% if r.has %}
+                            <td class="px-3 py-2 text-xs font-semibold {% if r.trend == 'LONG' %}text-green-400{% elif r.trend == 'SHORT' %}text-red-400{% else %}text-gray-500{% endif %}">{{ r.trend }}</td>
+                            {% for s in [r.long, r.short] %}
+                            <td class="px-3 py-2 text-xs whitespace-nowrap">
+                                {% if s %}
+                                <span class="{% if s.stage_key == 'fvg' %}text-amber-400{% elif s.stage_key == 'reclaim' %}text-blue-400{% else %}text-gray-300{% endif %} font-medium">{{ s.stage }}</span>
+                                <div class="text-[11px] text-gray-500">CHoCH {{ s.choch }} @ {{ s.choch_level|fmt_price }}
+                                    {% if s.liq_level is not none %} · swing {{ s.liq_level|fmt_price }}{% endif %}
+                                    {% if s.tp is not none %} · TP {{ s.tp|fmt_price }} · SL {{ s.sl|fmt_price }}{% endif %}
+                                    · dead past {{ s.invalid|fmt_price }}</div>
+                                {% else %}<span class="text-gray-600">—</span>{% endif %}
+                            </td>
+                            {% endfor %}
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap">
+                                {% if r.active %}<span class="text-blue-400">{{ r.active }} active</span>{% endif %}
+                                {% if r.waiting %}<span class="text-amber-400 ml-1">{{ r.waiting }} waiting</span>{% endif %}
+                                {% if not r.active and not r.waiting %}<span class="text-gray-600">—</span>{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ r.last_close|fmt_price }}</td>
+                            <td class="px-3 py-2 text-xs text-gray-500 whitespace-nowrap">{{ r.last_bar }}</td>
+                            {% else %}
+                            <td colspan="6" class="px-3 py-2 text-xs text-gray-600">No data yet (waits for the next 15m close; FX/metal/index/oil only on weekdays)</td>
+                            {% endif %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+            </section>
+            <p class="text-[11px] text-gray-500 mt-2">State as of the last closed 15m candle. A setup dies if price trades past the pre-CHoCH extreme ("dead past"), or each stage waits more than 100 candles.</p>
+            {% endif %}
+        </div>
+    </main>
+</div>
+{% endblock %}

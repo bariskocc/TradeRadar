@@ -249,6 +249,33 @@ def price_precision(price: float | None) -> int:
     return int(max(2, min(10, 5 - math.floor(math.log10(price)))))
 
 
+async def history_df(store, raw: str, tf: str, bootstrap_done: bool) -> pd.DataFrame:
+    """Gecmis (disk/REST) + canli (store) birlesik seri -- grafikle ayni kurallar ve ayni onbellek (06.12, CHS).
+
+    REST yalniz `_needs_fetch` derse (anahtar basina surecte bir kez, sirali, olu seansta FX'e yok). 1W desteklenmez.
+    """
+    key = (raw, tf)
+    _load_disk(key)
+    live = _live(store, raw, tf)
+    if bootstrap_done and _rest_allowed(raw, tf) and _needs_fetch(key, live):
+        task = _INFLIGHT.get(key)
+        if task is None:
+            task = asyncio.create_task(_fetch(key))
+            _INFLIGHT[key] = task
+            task.add_done_callback(lambda _t, k=key: _INFLIGHT.pop(k, None))
+        try:
+            await asyncio.shield(task)
+        except Exception as e:
+            log.warning("CHART gecmis gorevi hata %s %s: %s", raw, tf, e)
+    hist = _HIST.get(key, _empty())
+    df = _merge(hist, live)
+    if key in _HIST and not live.empty and not df.empty and df.index[-1] > hist.index[-1]:
+        if time.monotonic() - _LAST_PERSIST.get(key, 0.0) > _PERSIST_EVERY_SEC:
+            _HIST[key] = df
+            _save_disk(key, df)
+    return df
+
+
 async def get_candles(store, display_symbol: str, tf: str, bootstrap_done: bool,
                       since: int | None = None) -> dict:
     """Grafik verisi: gecmis (disk/REST) + canli (store). `since` = TSİ kaydirmali sn."""

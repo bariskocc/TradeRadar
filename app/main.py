@@ -1589,6 +1589,81 @@ async def pairs_page(
     })
 
 
+@app.get("/chs", response_class=HTMLResponse)
+async def chs_page(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    view: str = Query(default="signals"),
+    tab: str = Query(default="all"),
+    market: str = Query(default="all"),
+    direction: str = Query(default="all"),
+    ema: str = Query(default="all"),
+    origin: str = Query(default="all"),
+    date_from: str | None = Query(default=None),
+):
+    """CHS -- CHoCH + Sweep + FVG (06.12, kullanici): olcum modu, sinyal / Telegram yok. Veri app/chs_pages.py."""
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    from app import chs_pages as cp
+    from app.models import ChsSignal
+    view = view if view in ("signals", "radar", "stats") else "signals"
+    tab = tab if tab in ("all", "open", "waiting", "active", "closed") else "all"
+    market = market if market in ("all", "crypto", "fx", "metal", "index", "oil") else "all"
+    direction = direction if direction in ("all", "LONG", "SHORT") else "all"
+    ema = ema if ema in ("all", "ok", "against") else "all"
+    origin = origin if origin in ("all", "live", "backfill") else "all"
+    conds = []
+    if market != "all":
+        conds.append(ChsSignal.market == market)
+    if direction != "all":
+        conds.append(ChsSignal.direction == direction)
+    if ema == "ok":
+        conds.append(ChsSignal.ema_ok.is_(True))
+    elif ema == "against":
+        conds.append(ChsSignal.ema_ok.is_(False))
+    if origin == "live":
+        conds.append(ChsSignal.backfill.is_(False))
+    elif origin == "backfill":
+        conds.append(ChsSignal.backfill.is_(True))
+    # Tarih: FVG (emir) zamani, TSİ gunu. Parametre hic yoksa bu haftanin Pazartesi'si (Signals sayfasi gibi), bos = hepsi.
+    if date_from is None:
+        since = cp.week_start_utc()
+        date_from = (since + cp.TSI).strftime("%Y-%m-%d")
+    elif date_from:
+        try:
+            since = datetime.strptime(date_from, "%Y-%m-%d") - cp.TSI
+        except ValueError:
+            since, date_from = None, ""
+    else:
+        since = None
+    if since is not None:
+        conds.append(ChsSignal.fvg_time >= since)
+    rows = list((await db.execute(select(ChsSignal).where(*conds).order_by(ChsSignal.fvg_time.desc()))).scalars().all())
+    store = getattr(market_data, "store", None)
+    ctx = {"user": user, "active_page": "chs", "chs_view": view, "tab": tab, "market": market, "direction": direction,
+           "ema": ema, "origin": origin, "date_from": date_from,
+           "filter_qs": urlencode({"market": market, "direction": direction, "ema": ema, "origin": origin,
+                                   "date_from": date_from or ""})}
+    if view == "signals":
+        tabs = {"all": rows, "open": [r for r in rows if r.status in ("waiting", "active")],
+                "waiting": [r for r in rows if r.status == "waiting"],
+                "active": [r for r in rows if r.status == "active"],
+                "closed": [r for r in rows if r.status not in ("waiting", "active")]}
+        ctx.update(counts={k: len(v) for k, v in tabs.items()}, rows=cp.signal_rows(tabs[tab], store),
+                   summary=cp.agg(rows))
+    elif view == "stats":
+        ctx.update(stats=cp.build_stats(rows))
+    else:
+        open_rows = (await db.execute(select(ChsSignal.symbol, ChsSignal.status).where(
+            ChsSignal.status.in_(("waiting", "active"))))).all()
+        counts: dict = {}
+        for s, st in open_rows:
+            counts[(s, st)] = counts.get((s, st), 0) + 1
+        ctx.update(radar=cp.radar_rows(counts))
+    return templates.TemplateResponse(request=request, name="chs.html", context=ctx)
+
+
 # 29.11 (kullanici): S/D stratejisi komple kapatildi -- route yorumda, eski link Dashboard'a duser (asagi).
 # @app.get("/sd-signals", response_class=HTMLResponse)
 # async def sd_signals_page(

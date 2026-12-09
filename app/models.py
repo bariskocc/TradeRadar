@@ -441,3 +441,49 @@ class PaperTrade(Base):
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ChsSignal(Base):
+    """CHS -- CHoCH + Sweep + FVG (06.12.2026, kullanici). Olcum modu: sinyal / Telegram yok, /chs sayfalarinda izlenir.
+
+    Satir = bir limit emri (sweep sonrasi ilk FVG'nin yakin kenari). Motor app/chs_engine.py, besleme
+    app/chs_scanner.py (her 15m kapanisinda store + Charts 15m gecmisinden yeniden hesap). Sonuc durumu
+    kesinlesince (win / loss / missed / expired) satir donar. `backfill` = surec acilisindan ONCE olusmus FVG
+    (ilk hesapta gecmisten bulundu; canli olcumde ayri okunur).
+    """
+    __tablename__ = "chs_signals"
+    __table_args__ = (
+        UniqueConstraint("symbol", "direction", "choch_time", "sweep_time", name="uq_chs_key"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    symbol = Column(String, nullable=False, index=True)      # gorunum adi (BTCUSDT.P, XAUUSD ...)
+    raw_symbol = Column(String, nullable=False)
+    market = Column(String, nullable=False)                  # crypto / fx / metal / index / oil
+    direction = Column(String, nullable=False)               # LONG / SHORT
+
+    swing_time = Column(DateTime, nullable=True)             # CHoCH'ta kirilan swing'in mumu
+    choch_time = Column(DateTime, nullable=False)
+    choch_level = Column(Float, nullable=True)
+    liq_time = Column(DateTime, nullable=True)               # supurulen ic dip / tepe
+    liq_level = Column(Float, nullable=True)
+    sweep_time = Column(DateTime, nullable=False)
+    fvg_time = Column(DateTime, nullable=False, index=True)  # FVG'yi tamamlayan mum (emir bu mumun kapanisinda)
+    fvg_low = Column(Float, nullable=True)
+    fvg_high = Column(Float, nullable=True)
+
+    entry = Column(Float, nullable=False)
+    sl = Column(Float, nullable=False)
+    tp = Column(Float, nullable=False)
+    rr = Column(Float, nullable=True)
+    ema_dir = Column(Integer, nullable=True)                 # 1D EMA20 yonu emir aninda (+1 / -1 / 0)
+    ema_ok = Column(Boolean, default=False)                  # EMA yonu islem yonuyle ayni (backtest'in filtresi)
+
+    status = Column(String, nullable=False, default="waiting", index=True)  # waiting/active/win/loss/missed/expired
+    filled_at = Column(DateTime, nullable=True)              # dolum mumunun acilisi
+    closed_at = Column(DateTime, nullable=True)              # cikis mumunun KAPANISI
+    result_r = Column(Float, nullable=True)
+    backfill = Column(Boolean, default=False)
+
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))

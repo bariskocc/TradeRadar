@@ -139,6 +139,17 @@ async def _closed_count(db: AsyncSession, *where) -> int:
     ) or 0
 
 
+async def _p_chs(db: AsyncSession) -> Progress:
+    """CHS (06.12): canli (backfill haric) cozulmus islemler, 1D EMA20 uyumlu olanlar tetik."""
+    from app.models import ChsSignal
+    rows = (await db.execute(select(ChsSignal.ema_ok, ChsSignal.result_r).where(
+        ChsSignal.backfill.is_(False), ChsSignal.status.in_(("win", "loss"))))).all()
+    ok = [r for e, r in rows if e]
+    def _avg(v):
+        return f"{sum(v) / len(v):+.2f} R/işlem" if v else "—"
+    return Progress(bars=[Bar("EMA uyumlu canlı işlem", len(ok), 60)],
+                    note=f"EMA uyumlu {_avg(ok)} (n {len(ok)}) · hepsi {_avg([r for _, r in rows])} (n {len(rows)})")
+
 async def _p_noncrypto(db: AsyncSession) -> Progress:
     n = await _closed_count(db, Signal.market_type != "crypto")
     return Progress(bars=[Bar("kripto-dışı kapalı işlem", n, 20)])
@@ -4637,6 +4648,15 @@ ITEMS: list[WatchItem] = [
         measure="python tmp/tmp_bos_fvg_download.py tmp/bos_data2 2026-11-20 (önce sor) → python tmp/tmp_bos_entry_alts.py tmp/bos_data2 --since 2026-12-03",
         md="BOS girişi taze setuplarda — işleme dönmeyenler dahil (02.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
         progress_fn=_p_bos_fresh,
+    ),
+    WatchItem(
+        key="chs_live", status="open", started="06.12", onem=1,
+        title="CHS (CHoCH + sweep + FVG) canlıda — 1D EMA20 yönündeki işlemler artıda mı?",
+        trigger="1D EMA20 uyumlu 60 canlı (backfill hariç) çözülmüş işlem: R/işlem > 0 VE gün kümeli bootstrap p < 0,10 VE "
+                "EMA ters grup uyumludan kötü → gerçek sinyale (Telegram) taşımayı öner; R/işlem ≤ 0 → CHS kapatılır; arası → 60 daha",
+        measure="/chs?view=stats (Origin: Live) · python tmp/tmp_chs_check.py",
+        md="CHS — CHoCH + Sweep + FVG ölçüm bölümü canlıda (06.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_chs,
     ),
 ]
 

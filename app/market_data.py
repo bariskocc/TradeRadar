@@ -714,6 +714,13 @@ class BingXMarketData:
                 while not self._closed_queue.empty():
                     symbol, tf = self._closed_queue.get_nowait()
                     await scanner.on_candle_closed(symbol, tf, self.store)
+                    if tf == "15m":
+                        # CHS (06.12): CHoCH + sweep + FVG olcumu -- arka plan gorevi, sinyal/Telegram yok
+                        try:
+                            from app import chs_scanner
+                            chs_scanner.schedule(symbol, self.store)
+                        except Exception:
+                            log.exception("CHS zamanlama hatasi %s", symbol)
                     await asyncio.sleep(0)
 
                 # Cuma 17:00 NY: kripto-disi acik islemleri kapat, bekleyenleri

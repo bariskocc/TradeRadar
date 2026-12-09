@@ -193,6 +193,23 @@
             {% set wb = watch_badges() %}{% if wb.sd %}<span class="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-accent-yellow/15 text-accent-yellow" title="Aksiyon bekleyen madde">{{ wb.sd }}</span>{% endif %}
         </a>
         {% endif %}
+        {# CHS -- CHoCH + Sweep + FVG (06.12, kullanici): olcum modu, sinyal / Telegram yok. #}
+        <p class="px-3 py-1.5 mt-4 text-[10px] font-semibold text-gray-500 uppercase tracking-wider">CHS</p>
+        <a href="/chs?view=signals" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
+            {% if active_page == 'chs' and chs_view == 'signals' %}bg-accent-blue/10 text-accent-blue font-medium{% else %}text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+            CHS Signals
+        </a>
+        <a href="/chs?view=radar" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
+            {% if active_page == 'chs' and chs_view == 'radar' %}bg-accent-blue/10 text-accent-blue font-medium{% else %}text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            CHS Radar
+        </a>
+        <a href="/chs?view=stats" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
+            {% if active_page == 'chs' and chs_view == 'stats' %}bg-accent-blue/10 text-accent-blue font-medium{% else %}text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            CHS Stats
+        </a>
         {# Analytics ve Logs menuden kaldirildi (03.11, kullanici: "hic kullanmiyorum, gerekirse acariz"); /analytics ve /logs route'lari duruyor. #}
         {% if false %}
         <a href="/analytics" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition
