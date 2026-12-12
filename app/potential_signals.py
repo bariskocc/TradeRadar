@@ -105,24 +105,19 @@ RESULT_META = {
 }
 # Filtre secenekleri (01.11, kullanici istegi). Kripto disi hepsi FX (Radar ile ayni).
 # 11.11 (kullanici): market filtresi coklu secim -- bos secim = hepsi. Eski tek deger (all / crypto / fx) da okunur.
-MARKET_FILTERS = (("crypto", "Crypto"), ("fx", "FX"), ("metal", "Metal"), ("index", "Index"), ("oil", "Oil"))
+# 12.12 (kullanici): yalniz Crypto / FX -- FX = kripto disi hepsi (metal / endeks / petrol dahil); eski metal|index|oil
+# linkleri FX'e duser.
+MARKET_FILTERS = (("crypto", "Crypto"), ("fx", "FX"))
 
 
 def _market_key(symbol: str) -> str:
-    if _is_crypto(symbol):
-        return "crypto"
-    try:
-        from app.exchange import from_display_symbol, market_of
-        m = market_of(from_display_symbol(symbol)[0])
-        return m if m in dict(MARKET_FILTERS) else "fx"
-    except Exception:
-        return "fx"
+    return "crypto" if _is_crypto(symbol) else "fx"
 
 
 def norm_markets(market) -> list[str]:
     """Sorgu degeri (tek str ya da liste) -> gecerli market listesi; 'all' / bos = []. Sira MARKET_FILTERS'a gore."""
     vals = [market] if isinstance(market, str) else list(market or [])
-    keep = {v for v in vals if v in dict(MARKET_FILTERS)}
+    keep = {("crypto" if v == "crypto" else "fx") for v in vals if v in ("crypto", "fx", "metal", "index", "oil")}
     return [k for k, _ in MARKET_FILTERS if k in keep]
 DIRECTION_FILTERS = (("all", "All"), ("long", "LONG"), ("short", "SHORT"))
 # 11.11 (kullanici): filtrede TP ve Open ayrilmaz -- "TP" = TP + TP (no fill), "Open" = dolmus acik + dolmamis acik.
@@ -545,8 +540,7 @@ async def build_potential_signals(
     shown_r = [r["result_r"] for r in by_status if _result_match(r["result"], result) and r["result_r"] is not None]
     total_r = round(sum(shown_r), 2)
     shown = [r for r in by_status if _result_match(r["result"], result)]
-    # En yuksek skor ustte (01.11, kullanici); skorsuz en altta, esitlikte en yeni bildirim (sorgu sirasi korunur).
-    shown.sort(key=lambda r: -(r["score"] if r["score"] is not None else -1))
+    # 12.12 (kullanici): en yeni bildirim ustte (sorgu sirasi, created_at azalan) -- 01.11-12.12 skor azalan siradaydi.
     pages = max(1, (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(max(1, page), pages)
     return dict(

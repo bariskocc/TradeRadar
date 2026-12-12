@@ -298,11 +298,23 @@ class BingXMarketData:
                 if not d1.empty:
                     self.store.set_df(sym, "1d_deep", d1)
                 df1h = df1h.tail(SESSION_1H_BARS)
-            self._last_ts[(sym, "1h")] = int(df1h.index[-1].value // 1_000_000)
-            self.store.set_df(sym, "1h", df1h)
+            self._last_ts[(sym, "1h")] = int(df1h.index[-1].value // 1_000_000)   # filtreden ONCEKI son bar
+            self._set_session_1h(sym, df1h)
             self._rebuild_session_htf(sym, full=True)
         except Exception as e:
             log.warning("Seans bootstrap basarisiz %s: %s", sym, e)
+
+    def _set_session_1h(self, sym: str, df1h: pd.DataFrame) -> None:
+        """Seans sembolunun REST 1H serisini store'a yaz: olu seans (hafta sonu) barlari ELENIR (09.12).
+
+        Eskiden ham yaziliyordu: 4H/1D sentezi onlari zaten atiyordu ama 1D stratejisi 1H'i LTF olarak dogrudan
+        okuyor -- sakin hafta sonu barlari 20 mumluk ortalama araligi kucultup `cisd_disp`'i (1D "CISD guclu" +1),
+        dar stop kapisini ve IFVG gurultu filtresini bozuyor, CISD blogu hafta sonu barinda duruyordu (XAG 1D #343
+        skor 7, temiz seriyle 6; tmp/tmp_wkend_ltf_effect.py). WS olu bari zaten yazmaz, 15m bootstrap da eliyordu.
+        Elenen barlar yalniz olcum icin "1h_wkend"te (`scanner._weekend_beyond_features`)."""
+        live = fx_session.drop_dead_session(df1h, sym)
+        self.store.set_df(sym, "1h", live)
+        self.store.set_df(sym, "1h_wkend", df1h.loc[~df1h.index.isin(live.index)])
 
     def _rebuild_session_htf(self, symbol: str, full: bool = False) -> None:
         """Seans sembolunun 4H/1D serilerini 1H'ten NY-hizali uret.
@@ -452,7 +464,7 @@ class BingXMarketData:
                         # tuttugu seri kalir, onarim ertesi gunun yenilemesine.
                         log.warning("Seans 1H yenileme yarim kaldi, eski seri korundu: %s", sym)
                     elif not df1h.empty:
-                        self.store.set_df(sym, "1h", df1h)
+                        self._set_session_1h(sym, df1h)   # 09.12: olu seans barlari elenir
                         self._rebuild_session_htf(sym, full=True)
                 except Exception as e:
                     log.warning("Seans 1H yenileme basarisiz %s: %s", sym, e)
@@ -714,13 +726,14 @@ class BingXMarketData:
                 while not self._closed_queue.empty():
                     symbol, tf = self._closed_queue.get_nowait()
                     await scanner.on_candle_closed(symbol, tf, self.store)
-                    if tf == "15m":
-                        # CHS (06.12): CHoCH + sweep + FVG olcumu -- arka plan gorevi, sinyal/Telegram yok
-                        try:
-                            from app import chs_scanner
-                            chs_scanner.schedule(symbol, self.store)
-                        except Exception:
-                            log.exception("CHS zamanlama hatasi %s", symbol)
+                    # 09.12 (kullanici): CHS kapatildi -- "kullanmayacagiz". Olcum de yok; kod duruyor (app/chs_*.py).
+                    # if tf == "15m":
+                    #     # CHS (06.12): CHoCH + sweep + FVG olcumu -- arka plan gorevi, sinyal/Telegram yok
+                    #     try:
+                    #         from app import chs_scanner
+                    #         chs_scanner.schedule(symbol, self.store)
+                    #     except Exception:
+                    #         log.exception("CHS zamanlama hatasi %s", symbol)
                     await asyncio.sleep(0)
 
                 # Cuma 17:00 NY: kripto-disi acik islemleri kapat, bekleyenleri

@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crt_engine as ce
+from app import exchange
 from app import scanner as sc
 from app.models import SetupJournal
 from app import score_outcome as so
@@ -37,7 +38,7 @@ from app.setup_journal import PRE_SETUP_STAGES
 
 log = logging.getLogger(__name__)
 
-TABS = (("4h", "4H-15M"), ("1d", "1D-1H"))   # 22.11: 1W-4H kapatildi (config.W1_ENABLED); kalemleri kodda duruyor
+TABS = (("1d", "1D-1H"),)   # 22.11: 1W-4H kapatildi (config.W1_ENABLED); 12.12: 4H-15M kapatildi -- kalemleri kodda duruyor
 
 # Skor kuralinin bu stratejide son degistigi gun: saglik penceresi bundan once baslamaz
 # (eski kuralla yazilmis satirlar yanlis alarm verir). Skor degisince guncelle.
@@ -75,6 +76,9 @@ ITEM_SINCE = {
     "reclaim": datetime(2026, 9, 19),  # 19.09: ceza -2 -> -4
     # 24.10: 1W'de iki yuvanin anlami degisti (1D bias uyumu / guclu C2 donusu); eski 1W satirlarinda hep 0.
     ("1w", "weekly"): datetime(2026, 10, 24), ("1w", "pd_monthly"): datetime(2026, 10, 24),
+    # 12.12: 1D'de iki kalemin tanimi 10.12 restart'inda degisti (key level'a OB girdi, IFVG puan esigi 0.15 -> 0.08);
+    # eski satirlarda ne `kl_ob` ne puan bolgesi var, bugunku kurala cekilemez -> okuma restart'tan sonraki satirlardan.
+    ("1d", "key_level"): datetime(2026, 12, 10, 15, 0), ("1d", "ifvg"): datetime(2026, 12, 10, 15, 0),
 }
 MIN_N = 10            # bunun altinda "veri az" -- oran yorumlanmaz
 ALWAYS_FRAC = 0.95    # kalem setuplarin >= %95'inde puan veriyorsa ayirt etmiyor
@@ -85,6 +89,9 @@ _NOTES: dict[tuple[str, str], str] = {
                    "(NEUTRAL'da PD seviyesinde +2) kalktı — key level'ı ikinci kez sayıyordu. Karar /izleme \"1D bias "
                    "kazananı seçiyor mu? — 4H\"",
     ("4h", "base"): "29.10: doji +1 → 0 (Journal: doğru renk %62 / doji %43 TP önce)",
+    ("1d", "key_level"): "10.12: OB de sayılır (Journal 1D RR ≥ 2: aynı skor bandında OB'li +17 puan TP önce, iki yarıda) — "
+                         "10.12 öncesi satırlarda OB yok",
+    ("1d", "ifvg"): "10.12: kalem eşiği 0.15 → 0.08 (giriş 0.15'te kaldı) — 10.12 öncesi satırlar eski eşikle",
     ("4h", "key_level"): "29.10 yeni (PD major / PD aylık / FVG-OB yerine). Journal kripto: temaslı %62 / temassız %54; "
                          "FX'te henüz ölçülmedi",
     ("4h", "wick"): "29.10: kademeli (Journal: < %10 %38 · %10–40 %53 · ≥ %40 %62 TP önce)",
@@ -233,8 +240,14 @@ def _score_rows(strategy: str) -> list[dict]:
             by[k].update(absent=True, allowed={0}, points="—", label=why,
                          rule=("11.11" if d1v2 else "29.10") + "'da kaldırıldı (ölçüm olarak kalır)")
         if d1v2:
-            by["key_level"].update(rule="C2 bir key level'a dokunup saygı duydu: 1D FVG (C1'den önce oluşmuş, C2 bölgeye girip "
-                                        "berisinde kapandı) · PWH/PWL/PMH/PML süpürmesi · EQH/EQL ya da SSL/BSL süpürmesi (11.11)")
+            by["key_level"].update(rule="C2 bir key level'a dokunup saygı duydu: 1D FVG ya da OB (C1'den önce oluşmuş, C2 bölgeye "
+                                        "girip berisinde kapandı; OB = yapı kırılımından önceki son ters mum, 10.12) · "
+                                        "PWH/PWL/PMH/PML süpürmesi · EQH/EQL ya da SSL/BSL süpürmesi (11.11)")
+            g1 = ce.IFVG_SCORE_GAP_FRAC.get("1d")
+            if g1 is not None:
+                by["ifvg"].update(rule=by["ifvg"]["rule"].replace(f"{ce.MIN_IFVG_GAP_RANGE_FRAC:g} × ort. LTF mumu",
+                                                                  f"{g1:g} × ort. LTF mumu — 10.12; giriş bölgesi "
+                                                                  f"{ce.MIN_IFVG_GAP_RANGE_FRAC:g}"))
         if strategy in ce.STRONG_RECLAIM_TFS:   # 1D 11.11, 4H 29.11: guclu C2 donusu +1 (ayni kalem)
             rc = by["reclaim"]
             rc.update(label="C2 dönüşü", points=f"−{pen} / +1", allowed={-pen, 0, 1},
@@ -287,6 +300,9 @@ def _trade_plan(strategy: str) -> dict:
     if zones:   # 01.11: gercekci olmayan bolge -> CISD/MSS (scanner._zone_unrealistic)
         entry += (f" · bölge RR > {sc.ZONE_HIGH_RR:g} ve stopu CISD stopunun %{sc.ZONE_TIGHT_STOP_FRAC * 100:g}'sinden"
                   f" kısaysa CISD / MSS (CISD RR ≥ {sc._min_rr_for_market('crypto'):g} ise)")
+    if cfg.get("far_entry_mss_rr"):   # 12.12: uzak giris -> MSS (scanner._far_entry_to_mss)
+        entry += (f" · seçilen girişin RR'si > {float(cfg['far_entry_mss_rr']):g} ise fiyata daha yakın, kapanışla kırılmış MSS"
+                  f" (swing ucu) RR ≥ {sc._min_rr_for_market('crypto'):g} ise giriş MSS")
     entry += " · bekleyen emir duyurulduktan sonra derine taşınmaz"
     if sc._runaway_on(strategy):   # 03.12
         entry += (f" · fiyat girişe dönmeden TP yolunun %{sc.RUNAWAY_SWITCH_FRAC * 100:.0f}'sini giderse emir geride kalan en yakın"
@@ -324,7 +340,9 @@ def _filter_rows(strategy: str) -> list[dict]:
     c2_wait = bool(cfg.get("require_c2_closed"))
     bias_on = bool(sc.REQUIRE_HTF_BIAS_ALIGN and cfg.get("require_bias_align", True))
     color_on = strategy in ce.C2_COLOR_HARD_FILTER_TFS
-    crypto_alts = strategy == "4h"  # 1D/1W evreninde kripto yalniz BTC/ETH (kume limitinden muaf)
+    # 12.12: 1D evreninde 11.11'den beri altcoin var (D1_ALTS_ENABLED) -- kume limiti 1D'de de calisiyor; eskiden yalniz
+    # 4H sayiliyordu ve sayfa 1D'de "kapali olmaliydi ama eledi -> Hatali" basiyordu. 1W evreninde kripto yalniz BTC/ETH.
+    crypto_alts = strategy == "4h" or (strategy == "1d" and exchange.D1_ALTS_ENABLED)
     rr = sc._min_rr_for_market("crypto")
     stop_mult = cfg.get("min_stop_range_mult", sc.MIN_STOP_RANGE_MULT)
     backfill = cfg.get("max_backfill_fill_bars", sc.MAX_BACKFILL_FILL_BARS)
@@ -361,12 +379,13 @@ def _filter_rows(strategy: str) -> list[dict]:
                   f"{cfg.get('cluster_exempt_score', sc.CLUSTER_EXEMPT_MIN_SCORE)})"
                   + (" — yalnız dolmuş işlemler sayılır, dolum anında da bakılır (03.12)" if sc.LIMIT_COUNTS_FILLED_ONLY else ""),
          "stage": "cluster_limit", "on": crypto_alts,
-         "off_note": "Fiilen yok — evrende yalnız BTC/ETH var (muaf)"},
+         "off_note": "Fiilen yok — 1W evreninde yalnız BTC/ETH var (muaf)"},
         {"group": "Kapı",
          "label": f"Kripto: aynı setup'tan (C1 + C2 + yön) en fazla {cfg.get('same_setup_max', 1)} "
-                  + ("dolmuş işlem — bekleyen sinyal yer tutmaz, dolum anında da bakılır; muafiyet yok (28.10, 03.12)" if sc.LIMIT_COUNTS_FILLED_ONLY
-                     else "sinyal — muafiyet yok (28.10); kota doluysa dolmamış en zayıf kopyanın yerini daha iyi skor / RR alır (02.12)"),
-         "stage": "same_setup", "on": bool(sc.SAME_SETUP_ONE_TRADE)},   # 1D/1W'de de BTC/ETH arasinda
+                  + ("dolmuş işlem — bekleyen sinyal yer tutmaz, dolum anında da bakılır; muafiyet yok (28.10, 03.12)" if sc._same_setup_filled_only()
+                     else "sinyal (bekleyen + dolan) — kota doluysa dolmamış en zayıf kopyanın yerini daha iyi skor / RR alır; "
+                          "BTC/ETH muaf; BingX aynı kural (12.12)"),
+         "stage": "same_setup", "on": bool(sc.SAME_SETUP_ONE_TRADE)},
         {"group": "Kapı",
          "label": f"C2 ucunun ≤ {sc.LIQ_NEAR_MAX_ATR:g} ATR ötesinde alınmamış HTF likidite"
                   + (f" ya da ≤ {sc.LTF_LIQ_NEAR_MAX_ATR:g} ATR ötesinde alınmamış büyük LTF swing'i (13.11)"
@@ -384,11 +403,14 @@ def _filter_rows(strategy: str) -> list[dict]:
          "stage": "score7", "on": bool(cfg.get("score7_requires_cisd_pd")),
          "off_note": "Kapalı (29.10) — sınırdaki setupları kalite farkı olmadan eliyordu"},
         {"group": "Kapı",
-         "label": "Key level teması ya da güçlü CISD'den en az biri olmalı (yalnız "
-                  + "/".join(m.upper() if m == "fx" else m for m in (cfg.get("confirm_required_markets") or ())) + ") — 02.11",
+         "label": "Key level teması ya da güçlü CISD'den en az biri olmalı"
+                  + (" (yalnız " + "/".join(m.upper() if m == "fx" else m for m in cfg["confirm_required_markets"]) + ")"
+                     if cfg.get("confirm_required_markets") else "") + " — 02.11",
          "stage": "no_confirm", "on": bool(cfg.get("confirm_required_markets")),
          "off_note": "Yok — iki kalem yalnız skorda"},
-        {"group": "Kapı", "label": f"Stop ≥ {stop_mult:g} × ort. LTF mumu", "stage": "tight_stop", "on": True},
+        {"group": "Kapı", "label": f"Stop ≥ {stop_mult:g} × ort. LTF mumu"
+                  + (" — emir geride kalan FVG'ye taşındıysa stop o girişten ölçülür (12.12)" if sc._runaway_on(strategy) else ""),
+         "stage": "tight_stop", "on": True},
         {"group": "Kapı", "label": "CISD hafta kapanışından önce olmamalı (yalnız FX/metal/endeks/petrol)",
          "stage": "week_gap", "on": True},
         {"group": "Kapı", "label": "Girişten önce TP görülmemiş olmalı", "stage": "past_tp", "on": True},
@@ -400,7 +422,7 @@ def _filter_rows(strategy: str) -> list[dict]:
         {"group": "Kapı", "label": "CRT %60 geçilmemiş olmalı", "stage": "invalidated",
          "on": bool(sc.REQUIRE_CRT_MID_INVALIDATION), "off_note": "Kapalı (10.09)"},
         {"group": "Kapı", "label": f"Retest anında skor ≥ {lim['min']} (SMT dahil, 04.10)" + (f" · altcoin ≥ {sc.MIN_QUALITY_SCORE_1D_ALT}" if strategy == "1d" and sc.MIN_QUALITY_SCORE_1D_ALT != lim["min"] else "")
-                  + (" — yalnız kayıt anında; WAITING / aktif sinyalde skor kilitli, düşen skor silmez (30.11)" if sc.SCORE_LOCK_ON_RECORD else ""),
+                  + (" — yalnız kayıt anında; WAITING / aktif sinyalde skor kilitli, düşen skor silmez (30.11); C2 açıkken skor kayıttaki gibi kalır, C2 kapanınca güncel skor yazılır (12.12)" if sc.SCORE_LOCK_ON_RECORD else ""),
          "stage": "missed_quality", "on": True},
         {"group": "Kapı", "label": "4H'te yalnız kripto sinyal açılır — FX / metal / endeks / petrol kapalı, yalnız ölçülür (29.11)",
          "stage": "market_off", "on": strategy == "4h" and not sc.D4_NON_CRYPTO_ENABLED,
@@ -539,7 +561,8 @@ async def build_score_table(db: AsyncSession, strategy: str, now: datetime | Non
             f["health"] = (_h("bad", "Hatalı", f"Bu stratejide kapalı olmalıydı ama {cnt} setup eledi.") if cnt
                            else _h("ok", "Doğru çalışıyor", "Bu stratejide kapalı; beklendiği gibi hiç setup elemedi."))
         elif cnt:
-            f["health"] = _h("ok", "Doğru çalışıyor", f"Son 7 günde {cnt} setup eledi.")
+            # 12.12 (kullanici): "Dogru calisiyor" filtrenin iyi oldugu sanilmasin -- yalniz uygulandigini gosterir.
+            f["health"] = _h("ok", "Uygulanıyor", f"Son 7 günde {cnt} setup eledi. İyi mi kötü mü → Eliminated.")
         else:
             f["health"] = _h("na", "Yetersiz veri", "Son 7 günde bu filtreye takılan setup olmadı.")
 

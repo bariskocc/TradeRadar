@@ -109,6 +109,8 @@ class Signal(Base):
     prefill_cov = Column(Integer, nullable=True)
     # Bekleyen emrin girisi en son ne zaman tasindi (03.12): o andan once kapanan mum yeni girisi dolduramaz.
     entry_moved_at = Column(DateTime, nullable=True)
+    # Uzak giris -> MSS (12.12): MSS'e gecmeden onceki giris (bos = kural uygulanmadi). Izleme `/izleme` "1D uzak giris -> MSS".
+    far_mss_from = Column(Float, nullable=True)
 
     # Status: pending_cisd → waiting_entry → active → expired (win/loss) | breakeven
     status = Column(String, default="waiting_entry")
@@ -487,3 +489,53 @@ class ChsSignal(Base):
 
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ExchangeOrder(Base):
+    """BingX otomatik islem kaydi (09.12, kullanici -- TODO 5q). Motorun `signals` tablosundan AYRI: Dashboard /
+    Analytics / raporlar "motor ne yapti" sorusunu olcmeye devam etsin. Satir = bir sinyalin borsadaki hayati.
+
+    status: pending (limit emir borsada bekliyor) / open (pozisyon acik) / closed / cancelled / skipped (emir girilmedi,
+    skip_reason: no_margin / max_positions / min_size / symbol_missing / ...) / error.
+    PnL ve R borsanin dolum fiyatlarindan; engine_r ayni sinyalin motor R'si (kiyas icin)."""
+    __tablename__ = "exchange_orders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    signal_id = Column(Integer, nullable=False, index=True)
+    symbol = Column(String, nullable=False)                 # gorunum adi
+    bingx_symbol = Column(String, nullable=False)
+    timeframe = Column(String, nullable=False)
+    direction = Column(String, nullable=False)              # LONG / SHORT
+    demo = Column(Boolean, default=True)
+    status = Column(String, nullable=False, default="pending", index=True)
+    skip_reason = Column(String, nullable=True)
+
+    entry_price = Column(Float, nullable=True)              # gonderilen limit fiyat
+    stop_loss = Column(Float, nullable=True)                # borsadaki guncel SL (BE'de girise cekilir)
+    initial_stop_loss = Column(Float, nullable=True)
+    take_profit = Column(Float, nullable=True)
+    qty = Column(Float, nullable=True)
+    leverage = Column(Integer, nullable=True)
+    margin = Column(Float, nullable=True)                   # qty * entry / leverage
+    risk_usd = Column(Float, nullable=True)                 # qty * |entry - SL| (yuvarlamadan sonra)
+    balance_at_order = Column(Float, nullable=True)         # emir anindaki sanal bakiye
+    score = Column(Float, nullable=True)                    # sinyalin skoru (sira + yer degistirme)
+    rr = Column(Float, nullable=True)                       # plan RR (skor esitliginde sira)
+    setup_key = Column(String, nullable=True, index=True)   # altcoin "ayni setup": TF|yon|C1|C2 (12.12; once TF|yon|C1) -- BTC/ETH ve kripto disinda bos
+
+    order_id = Column(String, nullable=True)                # giris emri
+    client_order_id = Column(String, nullable=True)
+    fill_price = Column(Float, nullable=True)
+    filled_at = Column(DateTime, nullable=True)
+    sl_moved_at = Column(DateTime, nullable=True)           # BE: SL girise tasindi
+    exit_price = Column(Float, nullable=True)
+    exit_reason = Column(String, nullable=True)             # tp / sl / be / week_close / engine_close / manual ...
+    closed_at = Column(DateTime, nullable=True)
+    pnl_usd = Column(Float, nullable=True)                  # brut (fiyat farki x miktar)
+    fees_usd = Column(Float, nullable=True)
+    r_exchange = Column(Float, nullable=True)               # (pnl - fees) / risk_usd
+    engine_r = Column(Float, nullable=True)                 # ayni sinyalin motor R'si (kapaninca)
+    last_error = Column(String, nullable=True)
+
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

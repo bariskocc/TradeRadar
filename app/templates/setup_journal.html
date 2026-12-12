@@ -21,14 +21,7 @@
             <form method="GET" action="{{ jb }}" class="mb-4 p-4 bg-dark-800 rounded-xl border border-dark-600">
                 <div class="flex flex-wrap items-end gap-3">
                     {% if sd_hub %}<input type="hidden" name="view" value="journal">{% endif %}
-                    <div {% if sd_hub %}class="hidden"{% endif %}>
-                        <label class="block text-xs text-gray-500 mb-1">STRATEGY</label>
-                        <select name="tf" class="w-32 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white focus:outline-none focus:ring-1 focus:ring-accent-blue">
-                            {% for key, label in [('all', 'All'), ('4h', '4H-15M'), ('1d', '1D-1H')] %}
-                            <option value="{{ key }}" {% if tf == key %}selected{% endif %}>{{ label }}</option>
-                            {% endfor %}
-                        </select>
-                    </div>
+                    {# 12.12: strateji secici kalkti -- yalniz 1D acik #}
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">FURTHEST STAGE</label>
                         <select name="stage" class="w-52 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white focus:outline-none focus:ring-1 focus:ring-accent-blue">

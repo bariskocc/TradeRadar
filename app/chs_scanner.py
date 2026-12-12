@@ -25,7 +25,7 @@ from app.models import ChsSignal
 
 log = logging.getLogger(__name__)
 
-CHS_ENABLED = True
+CHS_ENABLED = False   # 09.12 (kullanici): CHS kapatildi, market_data cagrisi da yorumda
 CHS_CRYPTO = ("BTC-USDT", "ETH-USDT")
 MAX_BARS = 3000                       # hesap penceresi (~31 gun 15m)
 BAR = pd.Timedelta(minutes=15)

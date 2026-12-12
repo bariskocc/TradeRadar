@@ -157,6 +157,11 @@ C2_RECLAIM_PENALTY = 4
 # Amac: bir 5M mumunun kucuk bir kesridi kadar olan "bosluklari" (gurultu) eleyip
 # yalnizca gercek displacement iceren FVG'leri kabul etmek. Ayarlanabilir.
 MIN_IFVG_GAP_RANGE_FRAC = 0.15
+# 10.12 (kullanici karari -- GBPCAD 1D #373: 1.9 pip'lik IFVG esigin 0.096 katiydi): skor KALEMI ("IFVG var mi", +1) icin
+# strateji bazinda daha dusuk gurultu esigi. Giris secimi (scanner._zone_candidates) ve BPR 0.15'te kalir -- kucuk bolgenin
+# kenarina emir konmaz. Journal 1D: esik 0.08 ayda ~10 setupa kalem ekliyor, ayni skor bandinda +36 puan TP once (n kucuk);
+# IZLEME "1D: OB key level olsun mu, IFVG puan esigi dussun mu?".
+IFVG_SCORE_GAP_FRAC = {"1d": 0.08}
 _IFVG_RANGE_LOOKBACK = 20
 # BPR (Balanced Price Range): invert olan ters yonlu FVG'ye ek olarak, inversiyonu yapan
 # hamlenin biraktigi AYNI YONLU FVG de varsa ve ikisi KESISIYORSA ortak alan BPR'dir.
@@ -666,9 +671,13 @@ SCORE_FEATURE_KEYS = (
     "smt_htf", "smt_lvl", "smt_main_sweep", "smt_corr_sweep", "smt_kind",
     # 21.10: CISD onay mumunun gucu (govde / ort. LTF mum; scanner._cisd_features) -- "Skor tablosu yeni adaylar"
     "cisd_disp",
+    # 10.12: 1D OB key level temasi (key_level_touch ob=) + IFVG puan kaleminin bolgesi (1D esigi 0.08)
+    "kl_ob", "ifvg_s_low", "ifvg_s_high",
     # 29.10 4H yeni tablo: key level temasinin turleri (4H FVG / 1D FVG / PD seviyesi / likidite) + eski tablonun ham
     # toplami (SMT ve CISD haric) ve 1W uyumu -- eski tabloyla ayni setuplarda kiyas icin (yalniz olcum)
     "kl_fvg4", "kl_fvg1d", "kl_pd", "kl_liq", "v1_raw", "w1_align",
+    # 09.12: C1-C2 arasindaki olu seans (hafta sonu) BingX barlari C1 ucunu gecti mi (scanner._weekend_beyond_features)
+    "wkend_n", "wkend_beyond_frac", "wkend_close_beyond",
 )
 
 
@@ -921,6 +930,7 @@ def _calc_live_setup_bias(
             crt_bar_time=df_4h.index[crt_idx],
             c2_hours=c2_h,
             sweep_extreme=float(rev["low"]) if direction == "LONG" else float(rev["high"]),
+            min_gap_frac=IFVG_SCORE_GAP_FRAC.get(tf),   # 10.12: 1D kalemi 0.08 (giris secimi 0.15)
         )
         if ifvg_zone is not None:
             ifvg_score = 1
@@ -947,7 +957,8 @@ def _calc_live_setup_bias(
         v2_feats = {"v1_raw": v1_raw, "w1_align": weekly_score}
         if tf == "1d":
             # 1D: HTF'in kendisi 1D -- FVG bolgeleri 1D mumlardan (bar 1 gun), sonuc "1D FVG" etiketine yazilir
-            kl = key_level_touch(df_4h, crt_idx, purge_idx, direction, None, label_set, bar=pd.Timedelta(days=1))
+            kl = key_level_touch(df_4h, crt_idx, purge_idx, direction, None, label_set, bar=pd.Timedelta(days=1),
+                                 ob=tf in KL_OB_TFS)
             kl["fvg1d"], kl["fvg4"] = kl.get("fvg4", 0), 0
         else:
             kl = key_level_touch(df_4h, crt_idx, purge_idx, direction, df_1d, label_set)
@@ -1003,6 +1014,9 @@ def _calc_live_setup_bias(
         if rev_range > 0 else None,
         "reclaim_pct": round(reclaim, 2) if reclaim is not None else None,
         "ifvg_gap_frac": ifvg_zone.gap_frac if ifvg_zone is not None else None,
+        # 10.12: puani veren bolge (1D'de giris esiginin altinda olabilir) -- Signals/Open Signals IFVG rozeti
+        "ifvg_s_low": ifvg_zone.low if ifvg_zone is not None else None,
+        "ifvg_s_high": ifvg_zone.high if ifvg_zone is not None else None,
         "c2_range_frac": round(rev_range / crt_range, 4),
         # C2'nin C1 ucunu ne kadar astigi: fiyatin %'si ve C1 araliginin kesri. Purge esigi
         # 28.09'da kalkti (0.05%); esik altindaki setuplari ayirmak icin (sweep_pct < 0.05).
@@ -1394,6 +1408,10 @@ def _utc_ts(ts) -> pd.Timestamp:
 
 _KL_LIQ_LABELS = frozenset({"EQH", "EQL", "SSL", "BSL"})
 KL_FVG_1D_LOOKBACK = 40   # 1D FVG icin geriye bakilan gun
+# 10.12 (kullanici karari -- GBPCAD 1D #373, 26.11 mumu): 1D'de OB de key level temasi. Gevsek tanim (`_c2_respects_ob`).
+# Journal 1D RR >= 2: ayni ham skor bandinda OB'li +17 puan TP once (iki yarida +12 / +33). 4H'e dokunulmadi (olculmedi;
+# 29.10'da eski siki OB 4H'te ters cikmisti).
+KL_OB_TFS = frozenset({"1d"})
 
 
 def _fvg_zones_before(df: pd.DataFrame, last_third: int, lookback: int, atr: Optional[float],
@@ -1411,6 +1429,53 @@ def _fvg_zones_before(df: pd.DataFrame, last_third: int, lookback: int, atr: Opt
             continue
         out.append((z_lo, z_hi, df.index[i + 1] + bar_len))
     return out
+
+
+def _c2_respects_ob(df: pd.DataFrame, crt_idx: int, purge_idx: int, is_short: bool,
+                    lookback: int = KL_FVG_1D_LOOKBACK) -> bool:
+    """OB key level temasi (10.12, kullanici tanimi -- broker grafigindeki OB).
+
+    SHORT: C1'den once, ardindan dusus mumu gelen SON yukselis mumu; sonraki mumlar mumun tepesinin ustunde kapanmadan
+    OB'den onceki son swing dibin (1'li pivot) altinda kapanmis (yapi kirildi, C1'den once). Bolge = OB mumunun dibi-tepesi.
+    C2 bolgeye girdi ve altinda kapandi; bolge C2'ye kadar gecerli (ust kenarin ustunde kapanis yok, onceki temas serbest --
+    1D FVG key level kuraliyla ayni). LONG simetrik. Motorun siki OB'si (`detect_pd_arrays`: 3 mumda kirilim + ilk temas)
+    degil -- o tanimla GBPCAD 26.11 OB sayilmiyordu."""
+    o, c = df["open"].values.astype(float), df["close"].values.astype(float)
+    h, l = df["high"].values.astype(float), df["low"].values.astype(float)
+    ref, kind = (l, "low") if is_short else (h, "high")
+    c2h, c2l, c2c = h[purge_idx], l[purge_idx], c[purge_idx]
+    for i in range(max(1, crt_idx - lookback), crt_idx - 1):
+        if is_short and not (c[i] > o[i] and c[i + 1] < o[i + 1]):
+            continue
+        if not is_short and not (c[i] < o[i] and c[i + 1] > o[i + 1]):
+            continue
+        base = max(0, i - lookback)
+        piv = _swing_indices(ref[base:i + 1], 1, kind)
+        if not piv:
+            continue
+        struct = float(ref[base + piv[-1]])
+        bos = False
+        for j in range(i + 1, crt_idx):
+            if (is_short and c[j] > h[i]) or (not is_short and c[j] < l[i]):
+                break
+            if (is_short and c[j] < struct) or (not is_short and c[j] > struct):
+                bos = True
+                break
+        if not bos:
+            continue
+        z_lo, z_hi = l[i], h[i]
+        mid = c[i + 1:purge_idx]
+        if is_short:
+            if (mid > z_hi).any():
+                continue
+            if c2h >= z_lo and c2c < z_lo:
+                return True
+        else:
+            if (mid < z_lo).any():
+                continue
+            if c2l <= z_hi and c2c > z_hi:
+                return True
+    return False
 
 
 def _c2_respects_fvg(zones, df_htf: pd.DataFrame, purge_idx: int, is_short: bool) -> bool:
@@ -1435,7 +1500,8 @@ def _c2_respects_fvg(zones, df_htf: pd.DataFrame, purge_idx: int, is_short: bool
 
 
 def key_level_touch(df_htf: pd.DataFrame, crt_idx: int, purge_idx: int, direction: str,
-                    df_1d: Optional[pd.DataFrame], labels, bar: pd.Timedelta = pd.Timedelta(hours=4)) -> dict:
+                    df_1d: Optional[pd.DataFrame], labels, bar: pd.Timedelta = pd.Timedelta(hours=4),
+                    ob: bool = False) -> dict:
     """4H key level temasi (29.10, kullanici tanimi): C2 bir key level'a dokunup saygi duydu mu.
 
     Turler (biri yeter, +1): 4H FVG (C1 acilmadan tamamlanmis) · 1D FVG (C1 acilmadan kapanmis gunlerden) -- C2 bolgeye
@@ -1460,6 +1526,8 @@ def key_level_touch(df_htf: pd.DataFrame, crt_idx: int, purge_idx: int, directio
                 z1 = _fvg_zones_before(d1, last, KL_FVG_1D_LOOKBACK, _htf_atr(d1, last + 1), is_short,
                                        pd.Timedelta(days=1))
                 out["fvg1d"] = int(_c2_respects_fvg(z1, df_htf, purge_idx, is_short))
+        if ob:   # 10.12: 1D OB (KL_OB_TFS) -- HTF'in kendi mumlarindan
+            out["ob"] = int(_c2_respects_ob(df_htf, crt_idx, purge_idx, is_short))
     except Exception:
         log.debug("key_level_touch hata", exc_info=True)
     out["hit"] = int(any(out.values()))
@@ -1475,6 +1543,7 @@ def key_level_labels(features: Optional[dict], labels) -> list[str]:
     out += [x for x in lab if x in _KL_LIQ_LABELS] if f.get("kl_liq") else []
     out += ["4H FVG"] if f.get("kl_fvg4") else []
     out += ["1D FVG"] if f.get("kl_fvg1d") else []
+    out += ["OB"] if f.get("kl_ob") else []   # 10.12: 1D OB key level
     return out
 
 
@@ -2104,6 +2173,7 @@ def detect_ltf_ifvg(
     crt_bar_time=None,
     c2_hours: float | None = None,
     sweep_extreme: float | None = None,
+    min_gap_frac: float | None = None,
 ) -> Optional[IFVGZone]:
     """En son olusan acik IFVG (varlik / skor kalemi icin). Adaylarin hepsi:
     `detect_ltf_ifvgs`. Entry secimi bu fonksiyonu KULLANMAZ -- 27.09'dan beri
@@ -2111,7 +2181,7 @@ def detect_ltf_ifvg(
     zones = detect_ltf_ifvgs(
         df_ltf, direction, purge_time,
         crt_low=crt_low, crt_high=crt_high,
-        crt_bar_time=crt_bar_time, c2_hours=c2_hours, sweep_extreme=sweep_extreme,
+        crt_bar_time=crt_bar_time, c2_hours=c2_hours, sweep_extreme=sweep_extreme, min_gap_frac=min_gap_frac,
     )
     return zones[-1] if zones else None
 
@@ -2126,6 +2196,7 @@ def detect_ltf_ifvgs(
     crt_bar_time=None,
     c2_hours: float | None = None,
     sweep_extreme: float | None = None,
+    min_gap_frac: float | None = None,
 ) -> list[IFVGZone]:
     """CRT C1 icindeki, invert edilmis, henuz mitigate edilmemis LTF IFVG.
 
@@ -2167,7 +2238,8 @@ def detect_ltf_ifvgs(
     _avg_range = float(
         (work["high"] - work["low"]).tail(_IFVG_RANGE_LOOKBACK).mean()
     )
-    min_gap = MIN_IFVG_GAP_RANGE_FRAC * _avg_range if _avg_range > 0 else 0.0
+    gap_frac = MIN_IFVG_GAP_RANGE_FRAC if min_gap_frac is None else float(min_gap_frac)   # 10.12: skor kalemi kendi esigi
+    min_gap = gap_frac * _avg_range if _avg_range > 0 else 0.0
     start_i = 1
     c2_start = _fx_session.ltf_c2_start(purge_ts, c2_hours)   # 30.11: Pazartesi FX C2'si (bkz. session.ltf_c2_start)
     anchor_ts = c2_start if IFVG_FVG_FROM_C2 else crt_ts

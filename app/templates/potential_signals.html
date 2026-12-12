@@ -2,7 +2,7 @@
 
 {% block title %}TradeRadar - Potential Signals{% endblock %}
 
-{# 24.10 (kullanici istegi): kapida elenip POTANSIYEL bildirilen 1D/1W setuplar. Iptal olan satir silinmez.
+{# 24.10 (kullanici istegi): kapida elenip POTANSIYEL bildirilen 1D setuplar (1W 22.11'de kapandi). Iptal olan satir silinmez.
    Tailwind yalniz sablonlari tarar -- renk siniflari burada acik yazili:
    bg-accent-green/15 text-accent-green bg-accent-red/15 text-accent-red bg-accent-yellow/15 text-accent-yellow
    bg-accent-blue/15 text-accent-blue bg-dark-600 text-gray-300 #}
@@ -22,7 +22,7 @@
         <div class="p-3 md:p-6">
             <div class="mb-5">
                 <h1 class="text-xl font-bold text-white">Potential Signals</h1>
-                <p class="text-sm text-gray-500 mt-0.5">1D / 1W setups the engine did not take but sent to Telegram: CRT (correct C2 color, no weak-reclaim penalty) → waiting entry once CISD comes with R:R ≥ 2 and score ≥ 5 (1W 4)</p>
+                <p class="text-sm text-gray-500 mt-0.5">1D setups the engine did not take: CRT (correct C2 color, no weak-reclaim penalty) → waiting entry once CISD comes with R:R ≥ 2 and score ≥ 5</p>
             </div>
 
             {% if error %}
@@ -51,24 +51,14 @@
                 <div id="pot-filters-body" class="hidden md:block mt-3 md:mt-0">
                 <div class="flex flex-wrap items-end gap-3">
                     <div>
-                        <label class="block text-xs text-gray-500 mb-1">STRATEGY</label>
-                        <select name="tf" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
-                            {% for key, label in [('all', 'All'), ('1d', '1D-1H')] %}
-                            <option value="{{ key }}" {% if tf == key %}selected{% endif %}>{{ label }}</option>
+                        {# 12.12: yalniz Crypto / FX -> acilir liste (11.11-12.12 coklu secim cipleriydi) #}
+                        {% set mk = markets[0] if markets|length == 1 else 'all' %}
+                        <label class="block text-xs text-gray-500 mb-1">MARKET</label>
+                        <select name="market" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, label in [('all', 'All')] + market_filters|list %}
+                            <option value="{{ key }}" {% if mk == key %}selected{% endif %}>{{ label }}</option>
                             {% endfor %}
                         </select>
-                    </div>
-                    <div>
-                        {# 11.11: coklu secim -- hicbiri secili degilse hepsi #}
-                        <label class="block text-xs text-gray-500 mb-1">MARKET <span class="normal-case text-gray-600">(none = all)</span></label>
-                        <div class="flex flex-wrap gap-1">
-                            {% for key, label in market_filters %}
-                            <label class="cursor-pointer">
-                                <input type="checkbox" name="market" value="{{ key }}" class="peer sr-only" {% if key in markets %}checked{% endif %}>
-                                <span class="inline-flex px-2.5 py-2 rounded-lg text-sm border border-dark-600 bg-dark-700 text-gray-400 peer-checked:bg-accent-blue/15 peer-checked:text-accent-blue peer-checked:border-accent-blue/40">{{ label }}</span>
-                            </label>
-                            {% endfor %}
-                        </div>
                     </div>
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">DIRECTION</label>

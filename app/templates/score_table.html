@@ -57,8 +57,8 @@
                 </table>
             </div>
 
-            <!-- Strateji sekmeleri -->
-            <div class="flex gap-1 mb-4 border-b border-dark-600">
+            <!-- Strateji sekmeleri (12.12: tek strateji kaldiginda gizli) -->
+            <div class="flex gap-1 mb-4 border-b border-dark-600 {% if tabs|length < 2 %}hidden{% endif %}">
                 {% for code, label in tabs %}
                 <a href="/skor-tablosu?tf={{ code }}"
                    class="px-4 py-2 text-sm -mb-px border-b-2 transition
@@ -266,7 +266,9 @@
                     <h3 class="text-xs font-semibold text-gray-500 uppercase tracking-wider">Hard filtreler</h3>
                     <p class="text-[11px] text-gray-500 mt-1">
                         Motordaki sırayla. Filtreden geçemeyen setup skoru ne olursa olsun elenir.
-                        Durum: ✓ doğru çalışıyor (açıksa setup eliyor, kapalıysa hiç elemiyor) · ✕ hatalı (kapalıyken eledi) · ○ yetersiz veri.
+                        Durum: ✓ uygulanıyor (açıksa setup eliyor, kapalıysa hiç elemiyor) · ✕ hatalı (kapalıyken eledi) · ○ yetersiz veri.
+                        <b>Durum yalnız kuralın uygulandığını gösterir, filtrenin iyi olup olmadığını değil</b> — elediği setuplar sonra TP'ye mi
+                        SL'ye mi gitti, kazanç kesiyor mu: <a href="/eliminated?tf={{ strategy }}" class="text-accent-blue underline">Eliminated</a> sayfası.
                     </p>
                 </div>
                 <table class="w-full">

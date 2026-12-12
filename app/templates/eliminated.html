@@ -43,11 +43,8 @@
                 <div class="flex flex-wrap items-end gap-3">
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">STRATEJİ</label>
-                        <select name="tf" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
-                            {% for key, label in [('all', 'Hepsi'), ('4h', '4H'), ('1d', '1D')] %}
-                            <option value="{{ key }}" {% if tf == key %}selected{% endif %}>{{ label }}</option>
-                            {% endfor %}
-                        </select>
+                        <input type="hidden" name="tf" value="1d">
+                        <div class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">1D</div>
                     </div>
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">PİYASA</label>
@@ -222,7 +219,6 @@
                         <tr class="border-b border-dark-600 text-xs text-gray-500">
                             <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">SEMBOL</th>
                             <th class="px-2 py-2 text-left font-semibold whitespace-nowrap" title="C1 mumunun açılışı (TSİ); ipucunda C2">SETUP</th>
-                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">TF</th>
                             <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">YÖN</th>
                             <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">ELEYEN FİLTRE</th>
                             <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">NEDEN</th>
@@ -240,7 +236,6 @@
                         <tr class="hover:bg-dark-700/50">
                             <td class="px-2 py-2 text-sm font-medium text-white whitespace-nowrap">{{ fmt_ui_symbol(r.symbol, r.market_type) }}</td>
                             <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap" title="C2 {{ r.c2|fmt_date_tsi }}">{{ r.c1|fmt_date_tsi }}</td>
-                            <td class="px-2 py-2 text-xs text-gray-300 whitespace-nowrap">{{ r.tf }}</td>
                             <td class="px-2 py-2 whitespace-nowrap">
                                 <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold {% if r.direction == 'LONG' %}bg-green-500/15 text-green-400{% else %}bg-red-500/15 text-red-400{% endif %}">{{ r.direction }}</span>
                             </td>
@@ -259,7 +254,7 @@
                             <td class="px-2 py-2 text-right text-xs text-gray-400 whitespace-nowrap">{% if r.hours is not none %}{% if r.hours >= 48 %}{{ '%.1f'|format(r.hours / 24) }} gün{% else %}{{ '%.0f'|format(r.hours) if r.hours >= 1 else '<1' }} sa{% endif %}{% else %}—{% endif %}</td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="13" class="px-3 py-8 text-center text-sm text-gray-600">Bu filtrelere uyan setup yok</td></tr>
+                        <tr><td colspan="12" class="px-3 py-8 text-center text-sm text-gray-600">Bu filtrelere uyan setup yok</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

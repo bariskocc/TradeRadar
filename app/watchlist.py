@@ -133,6 +133,10 @@ class WatchItem:
 # Hata yutulur (asagida `_safe`): izleme sayfasi asla sayfayi cokertmesin.
 # ---------------------------------------------------------------------------------------
 
+# 12.12 (kullanici): 4H stratejisi kapatildi -- karisik (4H + 1D) sayaclar 4H satirlarini saymaz.
+_NO4H_SIG = func.coalesce(Signal.timeframe, "4h") != "4h"
+
+
 async def _closed_count(db: AsyncSession, *where) -> int:
     return await db.scalar(
         select(func.count(Signal.id)).where(Signal.closed_at.is_not(None), *where)
@@ -275,7 +279,7 @@ async def _p_ltf_liq_1d_off(db: AsyncSession) -> Progress:
         h = fe.get("liq_beyond_atr")
         return fe.get("ltf_liq_atr") is not None and (h is None or float(h) > LIQ_NEAR_MAX_ATR)
     bars, notes = [], []
-    for tf, target in (("4h", 30), ("1d", 20)):
+    for tf, target in (("1d", 20),):   # 12.12: 4H stratejisi kapatildi -- yalniz 1D sayilir
         grp, rest, ng, nr = await _signals_split_by_feature(db, tf, ltf_only)
         bars.append(Bar(f"{tf.upper()}: LTF likiditesi alınmamış, dolup kapanan işlem", len(grp), target))
         notes.append(f"{tf.upper()} — açılan: LTF yakın {ng} · diğer {nr}; dolum bazlı LTF yakın: {_r_line(grp)} · "
@@ -335,9 +339,9 @@ async def _p_partial(db: AsyncSession) -> Progress:
     # 03.10 (kullanici): esik 25 -> 100; 22.11 (kullanici): kismi kar 4H/1D'de kapandi, olcum iki yonlu surer, esik 150.
     # A = kismi kar almis kapali islem; B = 22.11 sonrasi kismi karsiz 4H/1D islem, TP yolunun %50'sini gormus
     # (`reached_50pct`) -- scripts/partial_vs_be.py ile ayni kume.
-    a = await _closed_count(db, Signal.partial_size.is_not(None), Signal.partial_rr.is_not(None))
+    a = await _closed_count(db, Signal.partial_size.is_not(None), Signal.partial_rr.is_not(None), _NO4H_SIG)   # 12.12: 4H haric
     b = await _closed_count(db, Signal.partial_size.is_(None), Signal.reached_50pct.is_(True),
-                            Signal.timeframe.in_(("4h", "1d")), Signal.entry_filled_time >= PARTIAL_OFF_SINCE)
+                            Signal.timeframe.in_(("1d",)), Signal.entry_filled_time >= PARTIAL_OFF_SINCE)
     return Progress(bars=[Bar("%50'ye ulaşmış kapalı işlem (kısmi kârlı + 22.11 sonrası kısmi kârsız)", a + b, 150)],
                     note=f"kısmi kâr almış {a} · 22.11 sonrası kısmi kârsız {b}")
 
@@ -541,6 +545,7 @@ async def _p_rr_cap(db: AsyncSession) -> Progress:
     rows = await db.execute(
         select(t.c.strategy, t.c.direction, t.c.tp, t.c.retrace, t.c.parts_at_levels).where(
             t.c.retrace.is_not(None), t.c.first_bar.is_not(None), t.c.best_stage.not_in(tuple(PRE_SETUP_STAGES)),
+            t.c.strategy != "4h",   # 12.12: 4H kapatildi
             t.c.best_stage.not_in(("bias_mismatch", "target_taken", "low_quality", "no_cisd", "low_rr", "score7",
                                    "tight_stop")),
         )
@@ -724,6 +729,71 @@ async def _p_runaway_fvg(db: AsyncSession) -> Progress:
     own = [r for r in rows if r[0] != "fvg"]
     return Progress(bars=[Bar("FVG girişli kapanan 1D işlem", len(fvg), 30)],
                     note=f"FVG girişi: {txt(fvg)} · motorun kendi girişi (03.12+): {txt(own)}")
+
+
+SAME_SETUP_RANK_SINCE = datetime(2026, 12, 12, 11, 15)   # restart ani UTC (12.12 14:15 TSİ; ayni setup kurali + uzak giris MSS canli)
+
+
+async def _p_d1_supply_1212(db: AsyncSession) -> Progress:
+    """12.12: 1D "ayni setup" kota 3 + skor sirasi (motor = BingX). Kume: ayni yon + C1 + C2 kriptoda (BTC/ETH haric) dolum
+    sirasina gore 3. dolan kopya -- kapanan islemlerin R'si; ayrica yer degistirme (same_setup_swap) sayisi log'dan degil
+    Journal'dan (deleted_reason)."""
+    sigs = (await db.execute(select(Signal.symbol, Signal.direction, Signal.crt_bar_time, Signal.purge_time,
+                                    Signal.entry_filled_time, Signal.closed_at, Signal.rr_value).where(
+        Signal.timeframe == "1d", Signal.market_type == "crypto", Signal.entry_filled_time.is_not(None),
+        Signal.symbol.notin_(("BTCUSDT.P", "ETHUSDT.P")), Signal.created_at >= SAME_SETUP_RANK_SINCE,
+    ))).all()
+    grp: dict = {}
+    for _sym, d, c1, c2, ft, ca, r in sigs:
+        grp.setdefault((d, c1, c2), []).append((ft, ca, r))
+    third = [x for v in grp.values() for x in sorted(v, key=lambda z: z[0])[2:]]
+    closed = [x for x in third if x[1] is not None and x[2] is not None]
+    tot = sum(float(x[2]) for x in closed)
+    t = SetupJournal.__table__
+    swaps = await db.scalar(select(func.count()).select_from(t).where(
+        t.c.strategy == "1d", t.c.deleted_reason == "same_setup_swap", t.c.last_seen >= SAME_SETUP_RANK_SINCE)) or 0
+    note = (f"3. kopya: {len(third)} dolan, {len(closed)} kapanan {tot:+.1f}R"
+            + (f" ({tot / len(closed):+.2f} R/işlem)" if closed else "")
+            + f" · yer değiştirme (zayıf kopya silindi): {swaps}"
+            + " · geçmiş karşı-olgu (11.11–12.12): 3. kopya 14 TP / 4 SL, dolan 7 +3.2R")
+    return Progress(bars=[Bar("3. kopya kapanan 1D işlem", len(closed), 10)], note=note)
+
+async def _p_far_mss(db: AsyncSession) -> Progress:
+    """12.12: uzak giris -> MSS (`scanner._far_entry_to_mss`, signals.far_mss_from). Kapanan 1D islemlerin R'si + ayni
+    setupta eski girisin (Journal `entries` varyanti, e == far_mss_from) duz TP/SL sonucu -- "eski girisle ne olurdu"."""
+    rows = (await db.execute(select(Signal.symbol, Signal.direction, Signal.purge_time, Signal.far_mss_from,
+                                    Signal.entry_price, Signal.entry_filled_time, Signal.closed_at, Signal.rr_value).where(
+        Signal.timeframe == "1d", Signal.far_mss_from.is_not(None)))).all()
+    t = SetupJournal.__table__
+    closed = [r for r in rows if r.closed_at is not None and r.rr_value is not None]
+    tot = sum(float(r.rr_value) for r in closed)
+    old_r = new_r = 0.0
+    old_n = 0
+
+    def _flat(v):
+        return float(v.get("rr") or 0) if v.get("o") == "win" else (-1.0 if v.get("o") == "loss" else 0.0)
+
+    def _var(vs, price):
+        return next((v for k, v in vs.items() if isinstance(v, dict) and not k.startswith("_")
+                     and v.get("e") is not None and abs(float(v["e"]) - float(price)) < 1e-9), None)
+    for r in closed:
+        ent = await db.scalar(select(t.c.entries).where(
+            t.c.strategy == "1d", t.c.symbol == r.symbol, t.c.direction == r.direction, t.c.purge_time == r.purge_time))
+        try:
+            vs = json.loads(ent or "{}")
+        except Exception:
+            vs = {}
+        v, m = _var(vs, r.far_mss_from), _var(vs, r.entry_price)
+        if v is None or m is None:
+            continue
+        old_n += 1
+        old_r += _flat(v)
+        new_r += _flat(m)
+    note = (f"{len(rows)} sinyal MSS'e geçti, {len(closed)} kapanan {tot:+.1f}R"
+            + (f" ({tot / len(closed):+.2f} R/işlem)" if closed else "")
+            + (f" · düz TP/SL, {old_n} eşleşen setup: eski giriş {old_r:+.1f}R / MSS {new_r:+.1f}R" if old_n else "")
+            + " · geçmiş karşı-olgu (11.11–12.12, 15 setup): −6.0 → +2.4R")
+    return Progress(bars=[Bar("MSS'e geçip kapanan 1D işlem", len(closed), 15)], note=note)
 
 
 async def _p_reclaim_penalty(db: AsyncSession) -> Progress:
@@ -1011,8 +1081,8 @@ async def _p_cisd_mss(db: AsyncSession) -> Progress:
 async def _p_prefill_signal(db: AsyncSession) -> Progress:
     """Kosusu olculmus kapali gercek sinyal: >= %50 kosan / digerleri -- 03.10'dan beri grup basina 100 (kullanici:
     "10 setup cok az"; 03.10'da 10/10 okumasi kapatilip geri acildi). Hiz ~2 islem/gun/grup -> ~50 gun."""
-    hi = await _closed_count(db, Signal.prefill_run >= 0.5, Signal.result.is_not(None))
-    lo = await _closed_count(db, Signal.prefill_run < 0.5, Signal.result.is_not(None))
+    hi = await _closed_count(db, Signal.prefill_run >= 0.5, Signal.result.is_not(None), _NO4H_SIG)   # 12.12: 4H haric
+    lo = await _closed_count(db, Signal.prefill_run < 0.5, Signal.result.is_not(None), _NO4H_SIG)
     return Progress(bars=[Bar("≥ %50 koşup dolan", hi, 100), Bar("diğerleri", lo, 100)],
                     note="03.10 ara okuma (10/10): ≥ %50 koşan daha iyi — SL %40 / %90, +0.30 / −0.65 R")
 
@@ -1116,7 +1186,7 @@ async def _p_bias_journal(db: AsyncSession) -> Progress:
                     note=f"{n} satır karnede")
 
 
-_NONSIGNAL_TFS = (("4h", "4H"), ("1d", "1D"), ("1w", "1W"), ("1h", "1H (kapalı)"))
+_NONSIGNAL_TFS = (("1d", "1D"), ("1w", "1W"), ("1h", "1H (kapalı)"))   # 12.12: 4H kapatildi
 
 
 async def _p_nonsignal_outcomes(db: AsyncSession) -> Progress:
@@ -1480,12 +1550,10 @@ async def _p_liq_sweep(db: AsyncSession) -> Progress:
     # eliminated._ltf_liq_cond'un tersi), LTF kaynakli eski satirlar sayilmaz.
     h = func.json_extract(t.c.features, "$.liq_beyond_atr")
     n_gate = await db.scalar(select(func.count()).select_from(t).where(
-        t.c.best_stage == "liq_unswept", h.is_not(None), h <= LIQ_NEAR_MAX_ATR,
+        t.c.best_stage == "liq_unswept", h.is_not(None), h <= LIQ_NEAR_MAX_ATR, t.c.strategy != "4h",   # 12.12: 4H haric
         t.c.outcome.in_(("win", "loss", "tp_before_entry")))) or 0
-    n_sig = await db.scalar(select(func.count()).select_from(t).where(
-        func.json_extract(t.c.pre_c2, "$.why") == "liq_sweep")) or 0
-    return Progress(bars=[Bar("HTF likiditesinde kalıp sonuçlanan setup (likidite hiç alınmadı)", n_gate, 30),
-                          Bar("süpürmeden sonra açılan 4H sinyal", n_sig, 10)],
+    # 12.12: "supurmeden sonra acilan 4H sinyal" cubugu kalkti (4H kapatildi)
+    return Progress(bars=[Bar("HTF likiditesinde kalıp sonuçlanan setup (likidite hiç alınmadı)", n_gate, 30)],
                     note="log SKIPPED (LIQ UNSWEPT) / LIQ SWEPT · radar liq_unswept · /eliminated")
 
 
@@ -1494,7 +1562,8 @@ async def _p_near_tp(db: AsyncSession) -> Progress:
     near_tp) sonuclandi mi -- Journal donmus seviyelerle sonrasini izliyor (TP once mi SL once mi)."""
     t = _journal_table()
     n = await db.scalar(select(func.count()).select_from(t).where(
-        t.c.best_stage == "near_tp", t.c.outcome.in_(("win", "loss", "tp_before_entry")))) or 0
+        t.c.best_stage == "near_tp", t.c.strategy != "4h",   # 12.12: 4H haric
+        t.c.outcome.in_(("win", "loss", "tp_before_entry")))) or 0
     return Progress(bars=[Bar("near_tp ile elenip sonuçlanan setup", n, 30)],
                     note="log SKIPPED (NEAR TP) / MISSED (NEAR TP BEFORE FILL) · /eliminated (Fiyat TP'ye %80 yaklaştı)")
 
@@ -1899,7 +1968,7 @@ async def _p_cand_separate(db: AsyncSession) -> Progress:
     adaylar" tetigini bekletmesin. Tek cubuk: en ileri strateji; herhangi bir stratejide 30 olunca aksiyon."""
     from app import score_outcome as so
     counts = [(max((n for k, n in await _cand_prog(db, st) if k in so.CAND_SEPARATE), default=0), st)
-              for st in ("4h", "1d", "1w")]
+              for st in ("1d", "1w")]   # 12.12: 4H kapatildi
     best = max(counts, key=lambda c: c[0])   # esitlikte ilk (4H)
     return Progress(bars=[Bar(f"puansız key level, en ileri strateji ({best[1].upper()})", best[0], so.CAND_MIN_SIDE)],
                     note="karar bandında az tarafın çözülmüşü · rapor: python scripts/score_candidates_stat.py --strategy 4h|1d|1w")
@@ -3891,6 +3960,24 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_score_v2_for("1d"),
     ),
     WatchItem(
+        key="far_entry_mss", status="open", started="12.12", onem=0,
+        title="1D uzak giriş (RR > 4) → MSS — tuttu mu?",
+        trigger="MSS'e geçip kapanan 15 1D işlem: R/işlem ≤ 0 ya da eski girişin düz TP/SL toplamı MSS'inkinden iyi → kapatma "
+                "önerisi (STRATEGY_CFG 1d far_entry_mss_rr = None); ikisi de lehteyse kalır",
+        measure="/izleme sayacı · signals.far_mss_from (geçişten önceki giriş) · Journal entries varyantı (eski giriş sonucu)",
+        md="1D uzak giriş (RR > 4) → MSS (12.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_far_mss,
+    ),
+    WatchItem(
+        key="d1_supply_1212", status="open", started="12.12", onem=0,
+        title="1D aynı setup limiti 3 + skor sırası (motor = BingX) — tuttu mu?",
+        trigger="aynı setupun 3. dolan kopyası 10 kapanan 1D işlem: R/işlem ≤ 0 → same_setup_max 2'ye dönüş kullanıcıya; "
+                "> 0 → kalır",
+        measure="/izleme sayacı · signals 1D kripto (BTC/ETH hariç) dolum sırası · Journal deleted_reason = same_setup_swap",
+        md="1D aynı setup limiti 3 + skor sırası, motor ve BingX aynı (12.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_d1_supply_1212,
+    ),
+    WatchItem(
         key="runaway_fvg", status="open", started="03.12", onem=0,
         title="1D kaçan setupa geride kalan FVG'den giriş — tuttu mu?",
         trigger="30 FVG girişli (entry_model = fvg) kapanan 1D işlem: R/işlem ≤ 0 → kapatma önerisi (RUNAWAY_FVG_TFS boş küme); "
@@ -4650,13 +4737,15 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_bos_fresh,
     ),
     WatchItem(
-        key="chs_live", status="open", started="06.12", onem=1,
+        key="chs_live", status="done", started="06.12", onem=1,
+        result="(09.12) Kullanıcı kararı: CHS kapatıldı, kullanılmayacak — veri beklenmeden. Ölçüm durdu (market_data çağrısı "
+               "yorumda, chs_scanner.CHS_ENABLED = False), /chs Dashboard'a yönlenir; chs_signals tablosu DB'de duruyor.",
         title="CHS (CHoCH + sweep + FVG) canlıda — 1D EMA20 yönündeki işlemler artıda mı?",
         trigger="1D EMA20 uyumlu 60 canlı (backfill hariç) çözülmüş işlem: R/işlem > 0 VE gün kümeli bootstrap p < 0,10 VE "
                 "EMA ters grup uyumludan kötü → gerçek sinyale (Telegram) taşımayı öner; R/işlem ≤ 0 → CHS kapatılır; arası → 60 daha",
         measure="/chs?view=stats (Origin: Live) · python tmp/tmp_chs_check.py",
         md="CHS — CHoCH + Sweep + FVG ölçüm bölümü canlıda (06.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
-        progress_fn=_p_chs,
+        # progress_fn=_p_chs,   # 09.12: CHS kapatildi
     ),
 ]
 
@@ -4668,6 +4757,19 @@ for _it in ITEMS:
         if _it.status == "open":
             _it.status = "done"
             _it.result = "(29.11) S/D stratejisi kapatıldı (kullanıcı) — karar verilmeden kapandı, ölçüm durdu."
+
+# 12.12 (kullanici): 4H-15M stratejisi kapatildi (scanner.D4_CRYPTO_ENABLED) -- yalniz 4H'i olcen izleme maddeleri karar verilmeden
+# kapanir, sayaclari devreden cikar (tanimlar yukarida duruyor; geri acmak: bu donguyu sil). Karisik madde `ltf_liq_1d_off`
+# acik kalir, 4H cubugu cikarildi.
+CLOSED_4H_KEYS = ("market_vs_limit_4h", "c1_weak_off", "tight_stop_4h", "score_candidates_4h", "be_1r_4h", "reclaim_4h_plus1",
+                  "min_rr_25", "cluster_recheck", "smt_segment", "bos_fresh")
+for _it in ITEMS:
+    if _it.key in CLOSED_4H_KEYS:
+        _it.progress_fn = None
+        _it.pinned = False
+        if _it.status == "open":
+            _it.status = "done"
+            _it.result = "(12.12) 4H-15M stratejisi kapatıldı (kullanıcı) — karar verilmeden kapandı, ölçüm durdu."
 
 
 # ---------------------------------------------------------------------------------------

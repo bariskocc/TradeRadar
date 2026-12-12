@@ -26,9 +26,11 @@
                     {% else %}{{ wait_state }}{% endif %}
                 </span>
                 <span class="flex-1 md:flex-none text-right md:w-24 truncate">
-                    {% if s.status == 'active' %}{{ m.rv(r.live_r) }}
+                    {% if s.status == 'active' %}{% if r.live_r is not none %}{{ m.rv(r.live_r) }}{% elif signal_planned_rr(s) is not none %}<span class="text-gray-400" title="No live price — planned RR">plan 1:{{ "%.2f"|format(signal_planned_rr(s)) }}</span>{% else %}{{ m.rv(none) }}{% endif %}
                     {% else %}<span class="md:hidden text-gray-400">{{ wait_state }}</span>
-                    <span class="hidden md:inline">{% if r.to_entry_r is not none %}<span class="text-gray-400">to entry {{ '%.2f'|format(r.to_entry_r) }}R</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</span>{% endif %}
+                    {# 12.12: canli fiyat yokken bos tire yerine plan RR #}
+                    {% set prr = signal_planned_rr(s) %}
+                    <span class="hidden md:inline">{% if r.to_entry_r is not none %}<span class="text-gray-400">to entry {{ '%.2f'|format(r.to_entry_r) }}R</span>{% elif prr is not none %}<span class="text-gray-400" title="No live price — planned RR">plan 1:{{ "%.2f"|format(prr) }}</span>{% else %}<span class="text-gray-600">—</span>{% endif %}</span>{% endif %}
                 </span>
                 <span class="text-right w-14 text-gray-500">{{ r.age }}</span>
             </div>
@@ -44,7 +46,7 @@
     <section class="bg-dark-800 rounded-xl border border-dark-600 p-4">
         <div class="flex items-center justify-between mb-3">
             <p class="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Recently closed</p>
-            <a href="/signals/crypto?tab=closed" class="text-xs text-accent-blue hover:text-white transition">History →</a>
+            <a href="/signals?tab=closed&date_from=" class="text-xs text-accent-blue hover:text-white transition">History →</a>
         </div>
         {% if recent_closed %}
         <div class="divide-y divide-dark-700">

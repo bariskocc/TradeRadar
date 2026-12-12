@@ -41,7 +41,7 @@
 
         <span class="{% if h.fx.soon %}text-amber-400{% else %}text-gray-500{% endif %}">{{ h.fx.label }}</span>
 
-        <span class="ml-auto text-gray-500">All time
+        <span class="ml-auto text-gray-500" title="1D strategy only (12.12) — same set as the strategy card">1D all time
             <span class="font-semibold">{{ m.rv(h.totals_r) }}</span> · <span class="text-gray-200 font-medium">{{ h.totals_n }}</span> trades
             · <span class="text-green-400 font-medium">{{ h.totals_w }}W</span> <span class="text-red-400 font-medium">{{ h.totals_l }}L</span> <span class="text-gray-300 font-medium">{{ h.totals_be }}BE</span>
         </span>

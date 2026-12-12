@@ -167,6 +167,7 @@ MAX_SAME_DIRECTION_RECENT = 2
 CLUSTER_WINDOW_HOURS = 4
 CLUSTER_MARKET = "crypto"
 CLUSTER_EXEMPT_SYMBOLS = frozenset({"BTCUSDT.P", "ETHUSDT.P"})
+SAME_SETUP_EXEMPT = CLUSTER_EXEMPT_SYMBOLS   # 12.12: "ayni setup" limitinde BTC/ETH muaf (BingX auto_trader.MAJORS ile ayni)
 # Skoru bu degerin ALTINDA olmayan setup kume limitine takilmaz.
 # SMT'siz skor tavani 9, SMT bonusu +2. Yani 9 => "mukemmel baz skor VEYA
 # SMT'li" (08.09 4H evreninde 40 setupta 8); 10 olsaydi yalnizca SMT'liler
@@ -194,6 +195,11 @@ SAME_SETUP_BEST_WINS = True
 # sinyal yer tutmaz; limit kayit aninda (dolu kota) ve DOLUM aninda (`_fill_limit_gate`) bakilir, kota doluysa bekleyen
 # silinir (CANCELLED). Yer degistirme (SAME_SETUP_BEST_WINS) bu bayrakla calismaz -- gerek kalmadi. False = eski kural.
 LIMIT_COUNTS_FILLED_ONLY = True
+# 12.12 (kullanici: "motor ve BingX ayni olsun, 3'e cikaralim, skor sirasi olsun"): "ayni setup" limiti BEKLEYEN + dolmus
+# kopyalari sayar (LIMIT_COUNTS_FILLED_ONLY yalniz kume + korele kapisinda kalir); kota (1D 3) doluyken yeni setup dolmamis en
+# zayif kopyadan kesin iyiyse (skor, esitlikte RR) onun yerini alir (SAME_SETUP_BEST_WINS), dolmus / kapanmis kopya yerinden
+# edilmez. BTC/ETH muaf (SAME_SETUP_EXEMPT: kotaya girmez, kota doluyken de acilir). BingX (auto_trader) birebir ayni kural.
+SAME_SETUP_COUNTS_PENDING = True
 
 # Yakin asil likidite alinmadan giris yok (28.10, kullanici karari): C2'nin uc'unun hemen otesinde (<= LIQ_NEAR_MAX_ATR
 # x HTF ATR) alinmamis swing / esit dip-tepe varsa (`crt_engine.liquidity_beyond_purge`) C2 asil likiditeyi almadan
@@ -324,6 +330,13 @@ _RISK_GATES = {
     "cluster_recent": 2,
     "cluster_window_hours": 4.0,
 }
+# Uzak giris -> MSS (12.12, kullanici karari; 1D, STRATEGY_CFG "far_entry_mss_rr"): secilen girisin (CISD / IFVG / BPR)
+# RR'si FAR_ENTRY_MSS_RR'nin USTUNDEYSE ve fiyata ondan daha yakin MSS seviyesi (C2 ucundan onceki son swing'in ucu: LONG'da
+# swing high, SHORT'ta swing low) min RR'yi geciyor ve C2 ucundan sonra KAPANISLA kirilmissa limit emir MSS'e konur.
+# Journal 1D 11.11+ (skor >= 6, RR >= 2, 132 setup): RR > 4'te 15 setup -6.0 -> +2.4R; RR 3-4 bandinda MSS'e gecmek
+# kaybettiriyordu (+4.8 -> +1.9R), RR 2-3 bugunku girisle %58 doluyor. Esik ZONE_HIGH_RR ile ayni. IZLEME.md "1D giris darbogazi".
+FAR_ENTRY_MSS_RR = 4.0
+
 STRATEGY_CFG = {
     STRATEGY_4H: {
         "htf": "4h",
@@ -377,7 +390,12 @@ STRATEGY_CFG = {
         "score7_requires_cisd_pd": False,
         # 11.11 (kullanici karari): 1D'ye altcoinler girince "ayni setup tek islem" en fazla 2 -- butun coinler ayni gun
         # mumunu paylasiyor, 1 coin basina 1 kripto 1D sinyali birakiyordu; kume limiti (2) ile tutarli. 4H'te 1 kalir.
-        "same_setup_max": 2,
+        # 12.12 (kullanici: "sinyal sayisi artsin"): 2 -> 3. Journal 11.11-12.12: limitin eledigi skor >= 6, RR >= 2 setuplar
+        # 14 TP / 4 SL (TP once, kapilari gecenler %61); dolan 7, +3.2R, iki yarida arti. Yalniz DOLMUS kopya sayilir (03.12).
+        "same_setup_max": 3,
+        # 12.12 (kullanici karari): bugunku girisin RR'si bunun USTUNDEYSE fiyata daha yakin, kirilmis MSS (swing ucu) RR >= 2
+        # ise giris MSS olur (`_far_entry_to_mss`). None = kapali.
+        "far_entry_mss_rr": FAR_ENTRY_MSS_RR,
         "be_arm_r": None,
         "trail_arm_r": None,
         # Kismi kar (11.09): TP yolunun %50'sinde yarisi kapatilir, kalan yari
@@ -462,12 +480,19 @@ ENABLED_STRATEGIES = tuple(s for s in STRATEGY_CFG if s != STRATEGY_1W or W1_ENA
 # devam eder); kapilari gecen setup sinyal acmaz: radar/Journal `market_off`, log `SKIPPED (MARKET OFF)`. Gecmis sinyaller
 # main._visible_tf ile her yerden gizli. Geri acmak: True.
 D4_NON_CRYPTO_ENABLED = False
+# 12.12 (kullanici): 4H kripto da KAPATILDI -- 86 canli islem +0.6R (84'u altcoin; 1D altcoin karda), 30.10'dan beri 22 islem -2.6R;
+# "bolge yoksa sinyal yok" testi gecmedi (IZLEME "4H kripto: kapat mi, esik mi, skor tablosu mu?"). Ayni desen: tespit + kapilar
+# calisir (Setup Journal olcer), sinyal / Telegram yok, radar/Journal `market_off`. Gecmis 4H sinyalleri main.HIDDEN_TFS ile her
+# yerden gizli. Geri acmak: True (+ main.HIDDEN_TFS'ten "4h"i cikar).
+D4_CRYPTO_ENABLED = False
 
 
 def _market_enabled(strategy: str, market: str | None) -> bool:
-    """Strateji bu markette sinyal acar mi? (29.11: 4H yalniz kripto.)"""
-    if strategy == STRATEGY_4H and not D4_NON_CRYPTO_ENABLED:
-        return (market or "crypto").lower() == "crypto"
+    """Strateji bu markette sinyal acar mi? (29.11: 4H yalniz kripto; 12.12: 4H hic.)"""
+    if strategy == STRATEGY_4H:
+        if (market or "crypto").lower() == "crypto":
+            return D4_CRYPTO_ENABLED
+        return D4_NON_CRYPTO_ENABLED
     return True
 
 
@@ -805,11 +830,15 @@ async def _is_duplicate_setup(session: AsyncSession, setup: CRTSetup) -> bool:
     return result.scalars().first() is not None
 
 
-async def _same_setup_signal(session: AsyncSession, setup: CRTSetup, max_n: int = 1) -> Signal | None:
+async def _same_setup_signal(session: AsyncSession, setup: CRTSetup, max_n: int = 1,
+                             filled_only: bool | None = None) -> Signal | None:
     """Ayni setup'tan (strateji + yon + C1 + C2 zamani) baska kripto sembolde kayitli sinyal (SAME_SETUP_ONE_TRADE).
 
-    11.11: `max_n` (STRATEGY_CFG `same_setup_max`, 1D 2): kayitli kopya sayisi `max_n`'e ulastiysa ilki doner (engeller),
-    altindaysa None."""
+    11.11: `max_n` (STRATEGY_CFG `same_setup_max`, 1D 3): kayitli kopya sayisi `max_n`'e ulastiysa ilki doner (engeller),
+    altindaysa None. 12.12: BTC/ETH muaf (kendisi kontrol edilmez, kopyalarda sayilmaz); bekleyen de sayilir
+    (SAME_SETUP_COUNTS_PENDING)."""
+    if setup.symbol in SAME_SETUP_EXEMPT:
+        return None
     result = await session.execute(
         select(Signal).where(
             Signal.market_type == CLUSTER_MARKET,
@@ -818,11 +847,23 @@ async def _same_setup_signal(session: AsyncSession, setup: CRTSetup, max_n: int 
             Signal.timeframe == (setup.timeframe or STRATEGY_4H),
             Signal.crt_bar_time == setup.crt_bar_time,
             Signal.purge_time == setup.purge_time,
-            *((Signal.entry_filled_time.is_not(None),) if LIMIT_COUNTS_FILLED_ONLY else ()),   # 03.12: bekleyen yer tutmaz
+            Signal.symbol.notin_(tuple(SAME_SETUP_EXEMPT)),
+            *((Signal.entry_filled_time.is_not(None),)
+              if (_same_setup_filled_only() if filled_only is None else filled_only) else ()),   # 03.12: bekleyen yer tutmaz
         ).order_by(Signal.id)
     )
     twins = result.scalars().all()
     return twins[0] if len(twins) >= max(1, int(max_n)) else None
+
+
+def _same_setup_filled_only() -> bool:
+    """"Ayni setup" limiti yalniz dolmus kopyalari mi sayar? 03.12-12.12 evet; 12.12'den beri bekleyen de (skor sirasi)."""
+    return LIMIT_COUNTS_FILLED_ONLY and not SAME_SETUP_COUNTS_PENDING
+
+
+def _same_setup_swap_on() -> bool:
+    """Kota doluyken daha iyi setup dolmamis en zayif kopyanin yerini alir mi (SAME_SETUP_BEST_WINS)?"""
+    return SAME_SETUP_BEST_WINS and not _same_setup_filled_only()
 
 
 async def _same_setup_weakest_unfilled(session: AsyncSession, setup: CRTSetup) -> Signal | None:
@@ -837,6 +878,7 @@ async def _same_setup_weakest_unfilled(session: AsyncSession, setup: CRTSetup) -
             Signal.purge_time == setup.purge_time,
             Signal.status.in_((PENDING_STATUS, WAITING_STATUS)),
             Signal.entry_filled_time.is_(None),
+            Signal.symbol.notin_(tuple(SAME_SETUP_EXEMPT)),
         )
     )
     rows = result.scalars().all()
@@ -865,7 +907,10 @@ async def _fill_limit_gate(session: AsyncSession, item, strategy: str, *, exclud
     if (item.market_type or "").lower() != CLUSTER_MARKET:
         return None
     cfg = STRATEGY_CFG.get(strategy, STRATEGY_CFG[STRATEGY_4H])
-    if SAME_SETUP_ONE_TRADE and await _same_setup_signal(session, item, int(cfg.get("same_setup_max", 1))) is not None:
+    # 12.12: dolumda yalniz DOLMUS kopyalar sayilir -- kayitta bekleyen de sayildigi icin normalde kota asilmaz; eski
+    # (12.12 oncesi) fazla bekleyen kopyalar birbirini kilitlemesin, ilk dolan kota icindeyse dolar.
+    if SAME_SETUP_ONE_TRADE and await _same_setup_signal(session, item, int(cfg.get("same_setup_max", 1)),
+                                                         filled_only=True) is not None:
         return "same_setup"
     if item.symbol in CLUSTER_EXEMPT_SYMBOLS or int(item.bias_score or 0) >= int(
             cfg.get("cluster_exempt_score", CLUSTER_EXEMPT_MIN_SCORE)):
@@ -877,6 +922,54 @@ async def _fill_limit_gate(session: AsyncSession, item, strategy: str, *, exclud
             cfg.get("cluster_recent", MAX_SAME_DIRECTION_RECENT)):
         return "cluster_limit"
     return None
+
+
+_HTF_HOURS = {"4h": 4, "1d": 24, "1w": 168, "1h": 1}
+
+
+def _weekend_beyond_features(setup: CRTSetup, df_1h_raw: pd.DataFrame | None, strategy: str,
+                             bingx_symbol: str) -> dict:
+    """09.12 (kullanici, XAG 1D #343): C1 ile C2 arasindaki OLU SEANS (hafta sonu) BingX barlari C1 ucunu gecti mi?
+
+    YALNIZ OLCUM -- motor karari degismez (kullanici karari: seans grafigi kalir, hafta sonu sayilmaz). BingX kripto
+    disi sentetikleri 7/24 isletiyor; kullanicinin BingX (UTC) grafiginde hafta sonu mumu C1 ucunun otesinde kapanip
+    setup "kirilim" gorunebiliyor, motorun seans grafiginde ise C2 iceriden acilip supuruyor. Kaynak store'un ham 1H
+    barlari (09.12'den beri store "1h_wkend": REST derin cekiminin eledigi olu barlar; WS yazmaz) -- yoksa olcum yazilmaz.
+      wkend_n: C1 bitisi ile C2 etiketi arasindaki olu 1H bar sayisi
+      wkend_beyond_frac: olu barlarin C1 ucunu asma miktari / C1 araligi (negatif = ulasmadi)
+      wkend_close_beyond: olu barlardan biri C1 ucunun otesinde KAPANDI mi (1/0)
+    """
+    if (not is_session_symbol(bingx_symbol) or df_1h_raw is None or df_1h_raw.empty
+            or setup.crt_bar_time is None or setup.purge_time is None):
+        return {}
+    try:
+        hi, lo = float(setup.key_level_high or 0), float(setup.key_level_low or 0)
+        rng = hi - lo
+        if rng <= 0:
+            return {}
+        c1 = pd.Timestamp(setup.crt_bar_time)
+        c1 = c1.tz_localize("UTC") if c1.tzinfo is None else c1.tz_convert("UTC")
+        c2 = pd.Timestamp(setup.purge_time)
+        c2 = c2.tz_localize("UTC") if c2.tzinfo is None else c2.tz_convert("UTC")
+        start = c1 + pd.Timedelta(hours=_HTF_HOURS.get(strategy, 4))
+        win = df_1h_raw[(df_1h_raw.index >= start) & (df_1h_raw.index < c2)]
+        if win.empty:
+            return {}
+        live = fx_session.drop_dead_session(win, bingx_symbol)
+        dead = win.loc[~win.index.isin(live.index)]
+        if dead.empty:
+            return {}
+        if setup.direction == "SHORT":
+            beyond = (float(dead["high"].max()) - hi) / rng
+            close_beyond = bool((dead["close"] > hi).any())
+        else:
+            beyond = (lo - float(dead["low"].min())) / rng
+            close_beyond = bool((dead["close"] < lo).any())
+        return {"wkend_n": int(len(dead)), "wkend_beyond_frac": round(beyond, 4),
+                "wkend_close_beyond": int(close_beyond)}
+    except Exception as e:   # olcum akisi bozmasin
+        log.debug("wkend olcumu basarisiz %s: %s", bingx_symbol, e)
+        return {}
 
 
 def _liq_sweep_state(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str) -> dict | None:
@@ -1304,6 +1397,11 @@ def _rejected_levels(todo, df_htf, df_1d, df_ltf, display_sym, market, htf_bias,
                                  if k in preview})
                     feats = dict(cand.score_features or {})
                     feats.update(preview.get("features") or {})
+                    if r["reason"] == "not_selected":
+                        # 12.12 (kullanici): secim aninda hedefi alinmis / stopu yenmis aday motorun ilk kademesinde
+                        # (`target_consumed`, `stop_breached`) duser -- Eliminated "TP once"yu tanim geregi sayiyordu.
+                        feats["ns_target_consumed"] = int(bool(getattr(cand, "target_consumed", False)))
+                        feats["ns_stop_breached"] = int(bool(getattr(cand, "stop_breached", False)))
                     note["features"] = feats or None
             except Exception:
                 log.exception("rejected CRT levels failed for %s %s", display_sym, r.get("reason"))
@@ -2012,8 +2110,17 @@ def _apply_signal_levels(
     sig.direction = setup.direction
     sig.purge_type = setup.purge_type
     sig.bias = setup.bias
-    # Skor kilidi (30.11): WAITING / aktif kaydin skoru kayittaki haliyle kalir (mum ici oynama gosterilmez).
-    if not (SCORE_LOCK_ON_RECORD and sig.status in (WAITING_STATUS, "active") and sig.bias_score is not None):
+    # Skor kilidi (30.11): WAITING / aktif kaydin skoru C2 ACIKKEN kayittaki haliyle kalir (mum ici oynama gosterilmez).
+    # 12.12 (kullanici, AAVE 1D #376): C2 kapandiktan sonra skor guncel degeri izler -- kayit C2 acikken skor 6 (1D bias
+    # NEUTRAL, C2 henuz bias'a girmemis), C2 kapaninca bias BEARISH -> 8; kilit 6'da tuttugu icin otomatik islem (>= 7)
+    # emri gondermedi, radar 8 / Open Signals 6 gosterdi. Silme kilidi (`_score_locked`) aynen: dusen skor sinyali silmez.
+    _lock = (SCORE_LOCK_ON_RECORD and sig.status in (WAITING_STATUS, "active") and sig.bias_score is not None
+             and not getattr(setup, "c2_closed", False))
+    if not _lock:
+        if (sig.bias_score is not None and setup.bias_score is not None
+                and float(sig.bias_score) != float(setup.bias_score)):
+            log.info("SCORE UPDATE (C2 closed): %s %s %s -> %s", setup.symbol, setup.direction,
+                     sig.bias_score, setup.bias_score)
         sig.bias_score = setup.bias_score
     sig.key_level_high = setup.key_level_high
     sig.key_level_low = setup.key_level_low
@@ -2038,8 +2145,19 @@ def _apply_signal_levels(
     sig.market_type = setup.market_type
     sig.timeframe = setup.timeframe
     sig.entry_model = getattr(cisd, "entry_model", None) or "cisd"
+    # 12.12: uzak giris -> MSS isareti; dinlenen MSS emri korunurken (kural o turda uygulanmadi) isaret silinmez
+    if getattr(cisd, "far_mss_from", None) is not None and sig.entry_model == "mss":
+        sig.far_mss_from = float(cisd.far_mss_from)
+    elif sig.entry_model != "mss":
+        sig.far_mss_from = None
     sig.ifvg_low = getattr(cisd, "ifvg_low", None)
     sig.ifvg_high = getattr(cisd, "ifvg_high", None)
+    if sig.ifvg_low is None and sig.ifvg_high is None:
+        # 10.12: 1D skor kalemi giris esiginin (0.15) altindaki bolgeyi de sayiyor (IFVG_SCORE_GAP_FRAC) -- rozet o bolgeyi
+        # gostersin; giris modeli degismez (bu bolge giris adayi degil, `_keep_resting_entry` yalniz ifvg/bpr modelde okur).
+        _sf = getattr(setup, "score_features", None) or {}
+        if _sf.get("ifvg_s_low") is not None and _sf.get("ifvg_s_high") is not None:
+            sig.ifvg_low, sig.ifvg_high = float(_sf["ifvg_s_low"]), float(_sf["ifvg_s_high"])
     sig.bpr_low = getattr(cisd, "bpr_low", None)
     sig.bpr_high = getattr(cisd, "bpr_high", None)
     sig.status = status
@@ -2791,6 +2909,80 @@ def _maybe_ifvg_entry(
     allow_ifvg: bool = True,
     cfg: dict | None = None,
 ):
+    """Giris secimi: bolge / CISD / MSS (`_maybe_ifvg_entry_base`), ardindan uzak giris -> MSS (12.12, `_far_entry_to_mss`)."""
+    cisd, rr = _maybe_ifvg_entry_base(cisd, setup, df_ltf, c2_hours, allow_ifvg=allow_ifvg, cfg=cfg)
+    return _far_entry_to_mss(cisd, setup, df_ltf, cfg, rr)
+
+
+def _far_entry_to_mss(cisd, setup: CRTSetup, df_ltf: pd.DataFrame | None, cfg: dict | None, rr):
+    """Uzak giris -> MSS (12.12, kullanici karari; `FAR_ENTRY_MSS_RR`).
+
+    Sartlar: stratejide `far_entry_mss_rr` acik, CISD onayli, secilen girisin RR'si esigin USTUNDE, MSS seviyesi
+    SL-TP arasinda ve secilen giristen fiyata YAKIN (LONG'da yukarida), MSS RR >= min RR, MSS dar stop kapisina
+    takilmiyor ve onay aninda ya da sonra KAPALI bir LTF mumu MSS'in otesinde kapandi (swing kirildi -- kirilmamis
+    swing'e konan limit emir aninda dolardi, retest olmazdi). Dolum aramasi kirilim mumundan SONRA baslar
+    (`zone_ready_time`); bolge alanlari (rozet) yazili kalir. Sartlardan biri tutmazsa giris aynen kalir.
+    """
+    thr = (cfg or {}).get("far_entry_mss_rr")
+    try:
+        if (thr is None or rr is None or rr <= thr or not getattr(cisd, "confirmed", False)
+                or getattr(cisd, "entry_model", None) == "mss"):
+            return cisd, rr
+        mss = getattr(cisd, "mss_level", None)
+        if mss is None or cisd.entry_price is None or df_ltf is None or len(df_ltf) < 2:
+            return cisd, rr
+        mss = float(mss)
+        long = setup.direction == "LONG"
+        if not _entry_between_stops(setup.direction, mss, float(cisd.stop_loss), float(cisd.take_profit)):
+            return cisd, rr
+        if not ((mss > float(cisd.entry_price)) if long else (mss < float(cisd.entry_price))):
+            return cisd, rr                      # MSS secilen girisin gerisinde: zaten daha derin degil
+        mss_rr = _calc_planned_rr(mss, cisd.stop_loss, cisd.take_profit)
+        if mss_rr is None or mss_rr < _min_rr_for_market(getattr(setup, "market_type", None)):
+            return cisd, rr
+        if cfg is not None and _tight_stop_info(
+            mss, cisd.stop_loss, df_ltf, cfg, getattr(setup, "market_type", None),
+        )["tight"]:
+            return cisd, rr
+        closed = df_ltf.sort_index().iloc[:-1]
+        since = pd.Timestamp(_as_utc(cisd.cisd_time))
+        idx = closed.index if closed.index.tz is not None else closed.index.tz_localize("UTC")
+        brk = None
+        for ts, c in zip(idx, closed["close"].astype(float).to_numpy()):
+            if ts >= since and ((c > mss) if long else (c < mss)):
+                brk = ts.tz_convert("UTC").to_pydatetime()
+                break
+        if brk is None:
+            return cisd, rr                      # swing henuz kirilmadi: sonraki mumda yeniden bakilir
+        old_entry, old_model = cisd.entry_price, getattr(cisd, "entry_model", None) or "cisd"
+        cisd.entry_price = round(mss, 8)
+        cisd.entry_model = "mss"
+        cisd.far_mss_from = float(old_entry)     # signals.far_mss_from (izleme)
+        zr = getattr(cisd, "zone_ready_time", None)
+        cisd.zone_ready_time = brk if zr is None or _as_utc(zr) < brk else zr
+        key = (getattr(setup, "symbol", None), setup.direction, str(getattr(setup, "purge_time", None)))
+        if key not in _FAR_MSS_LOGGED:
+            _FAR_MSS_LOGGED.add(key)
+            log.info("FAR ENTRY -> MSS: %s %s %s (%s) RR %.2f -> MSS %s RR %.2f (kirilim %s)",
+                     setup.symbol, setup.direction, old_entry, old_model, rr, cisd.entry_price, mss_rr, brk)
+        return cisd, mss_rr
+    except Exception:
+        log.exception("far entry -> MSS failed for %s", getattr(setup, "symbol", "?"))
+        return cisd, rr
+
+
+_FAR_MSS_LOGGED: set = set()
+
+
+def _maybe_ifvg_entry_base(
+    cisd,
+    setup: CRTSetup,
+    df_ltf: pd.DataFrame,
+    c2_hours: float | None = None,
+    *,
+    allow_ifvg: bool = True,
+    cfg: dict | None = None,
+):
     """LTF IFVG/BPR varsa ve min RR'yi geciyorsa onu kullan; yoksa CISD/MSS.
 
     Dar stoplu bolge atlanir (29.09, kullanici karari; `cfg` verildiyse): bolge SL'ye yakin oldugu
@@ -3210,7 +3402,8 @@ def _preview_trade_levels(
     # `ifvg` / `bpr` = bolge VAR MI (varlik). Kullanilip kullanilmadigi ayri bir soru;
     # onu `model` cevaplar. Eskiden allow_ifvg ile AND'lendigi icin C2
     # formasyondayken IFVG fiilen var olsa bile "-" gorunuyordu.
-    ifvg = zone is not None
+    # 10.12: 1D skor kalemi daha kucuk bolgeyi de sayar (IFVG_SCORE_GAP_FRAC) -- radar sutunu kalemle tutarli olsun
+    ifvg = zone is not None or bool((getattr(setup, "score_parts", None) or {}).get("ifvg"))
     bpr = bpr_zone is not None
     cisd = check_cisd_confirmation(df_ltf, setup, c2_hours=c2_hours, **_cisd_opts(cfg))
     if cisd is not None:
@@ -3666,6 +3859,10 @@ async def _detect_and_create_waiting_locked(
 
     _radar_base = _radar
     preview = await _cpu(_preview_trade_levels, setup, df_ltf, cfg["c2_hours"], cfg)
+    # 09.12: hafta sonu (olu seans) BingX barlari C1 ucunu gecti mi -- yalniz olcum (features.wkend_*)
+    if store is not None and isinstance(setup.score_features, dict):
+        setup.score_features.update(
+            _weekend_beyond_features(setup, store.get_df(bingx_symbol, "1h_wkend"), strategy, bingx_symbol))
     # 29.10 4H: CISD mumu guclu kalemi onizlemenin CISD'sinden (kapilar skoru bundan sonra okur); likidite supurmesi
     # CISD'yi tasirsa asagida gercek CISD ile yeniden hesaplanir.
     _apply_cisd_item(setup, (preview.get("features") or {}).get("cisd_disp"), strategy,
@@ -3877,7 +4074,7 @@ async def _detect_and_create_waiting_locked(
         and existing_pending is None
     ):
         twin = await _same_setup_signal(session, setup, int(cfg.get("same_setup_max", 1)))
-        if twin is not None and SAME_SETUP_BEST_WINS and not LIMIT_COUNTS_FILLED_ONLY:
+        if twin is not None and _same_setup_swap_on():
             # 02.12: dolmamis en zayif kopyadan skorca geride degilse devam; RR esitligi kayit aninda (RR orada belli).
             weak = await _same_setup_weakest_unfilled(session, setup)
             if weak is not None and float(setup.bias_score or 0) >= float(weak.bias_score or 0):
@@ -4097,7 +4294,36 @@ async def _detect_and_create_waiting_locked(
         await _gated("no_confirm")
         return None
 
+    # Kacan setup FVG emri (03.12) dar stop kapisindan ONCE hesaplanir (12.12, kullanici -- OILWTI 1D 07.12: emir FVG 84.0'a
+    # tasinmisti, stop daha genisti; kapi motorun kendi CISD girisiyle olcup sinyali sildi). Kapi sinyalin GERCEK emrini
+    # olcer: motorun girisi dar ama FVG emri dar degilse setup gecer (asagida giris FVG olur).
+    runaway = None
+    if _runaway_on(strategy) and cisd.confirmed:
+        keep = None
+        if (fvg_pending and float(existing_pending.stop_loss) == float(cisd.stop_loss)
+                and float(existing_pending.take_profit) == float(cisd.take_profit)
+                # RR tabaninin altinda kalan emir korunmaz (03.12: taban 1 -> 2'den once konmus) -- motorun girisine doner
+                and (_calc_planned_rr(existing_pending.entry_price, cisd.stop_loss, cisd.take_profit) or 0) >= RUNAWAY_MIN_RR):
+            keep = float(existing_pending.entry_price)
+        resting = keep is not None and _resting_fill_ts(existing_pending, df_ltf, cfg) is not None
+        if resting:      # FVG emri son mumda doldu -- tasinmaz
+            runaway = {"entry": keep, "moved": False, "bar": None}
+        else:
+            runaway = await _cpu(
+                _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
+                cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep,
+            )
+
     ts_info = _tight_stop_info(cisd.entry_price, cisd.stop_loss, df_ltf, cfg, setup.market_type)
+    if ts_info["tight"] and runaway is not None:
+        alt = _tight_stop_info(runaway["entry"], cisd.stop_loss, df_ltf, cfg, setup.market_type)
+        if not alt["tight"]:
+            tk = ("tight_fvg",) + _sticky_key(strategy, setup.symbol, setup.direction, setup.purge_time)
+            if tk not in _STICKY_LOGGED:
+                _STICKY_LOGGED.add(tk)
+                log.info("TIGHT STOP (FVG emri gecer): %s %s motor girisi %s dar, FVG emri %s degil.",
+                         setup.symbol, setup.direction, cisd.entry_price, runaway["entry"])
+            ts_info = alt
     min_pct, stop_pct = ts_info["min_pct"], ts_info["stop_pct"]
     stop_dist, avg_range, range_mult = ts_info["stop_dist"], ts_info["avg_range"], ts_info["range_mult"]
     tight_range = ts_info["tight_range"]
@@ -4161,22 +4387,7 @@ async def _detect_and_create_waiting_locked(
         _as_utc(setup.purge_time) + timedelta(hours=float(cfg["c2_hours"]))
         if cfg.get("require_c2_closed") and setup.purge_time is not None else None
     )
-    runaway, base_entry, base_rr, base_model = None, None, None, None
-    if _runaway_on(strategy) and cisd.confirmed:
-        keep = None
-        if (fvg_pending and float(existing_pending.stop_loss) == float(cisd.stop_loss)
-                and float(existing_pending.take_profit) == float(cisd.take_profit)
-                # RR tabaninin altinda kalan emir korunmaz (03.12: taban 1 -> 2'den once konmus) -- motorun girisine doner
-                and (_calc_planned_rr(existing_pending.entry_price, cisd.stop_loss, cisd.take_profit) or 0) >= RUNAWAY_MIN_RR):
-            keep = float(existing_pending.entry_price)
-        resting = keep is not None and _resting_fill_ts(existing_pending, df_ltf, cfg) is not None
-        if resting:      # FVG emri son mumda doldu -- tasinmaz
-            runaway = {"entry": keep, "moved": False, "bar": None}
-        else:
-            runaway = await _cpu(
-                _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
-                cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep,
-            )
+    base_entry, base_rr, base_model = None, None, None
     if runaway is not None:
         base_entry, base_rr, base_model = cisd.entry_price, planned_rr, getattr(cisd, "entry_model", None) or "cisd"
         cisd.entry_price, cisd.entry_model = runaway["entry"], "fvg"
@@ -5004,9 +5215,13 @@ async def manage_symbol_on_price(
             # Trail/BE SL, forming mumun ARM ONCESI iğnesiyle kapanmasin
             # (UNI: 16:15 bar low 7.05 iken fiyat 7.40 TP'ye gitti).
             # NZDUSD: MFE'yi yapan 1s mumu ayni anda trail SL'yi iğneledi.
+            # 09.12 (kullanici, DOT 1D #353): yalniz TRAIL'de. BE stopu (partial_hit) oluşan mumda da anında
+            # kontrol edilir -- `protection_applies` zaten BE'yi acan mumdan SONRA acilan mumu ister, yani oluşan
+            # mumun butun fiyati BE'den sonra. Eskiden BE ancak LTF mum kapanisinda kontrol ediliyordu: fiyat
+            # girise donup ustune gecse de islem 1D'de bir saate kadar acik kaliyordu (BingX stopu aninda vurur).
             stale_trail_wick = (
                 protection_applies
-                and (bool(sig.trail_active) or bool(sig.partial_hit))
+                and bool(sig.trail_active)
                 and not bar_closed
             )
             skip_trail_same_bar = (

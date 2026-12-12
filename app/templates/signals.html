@@ -20,7 +20,7 @@
             <div class="mb-6">
                 <h1 class="text-xl font-bold text-white">{{ page_title }}</h1>
                 <p class="text-sm text-gray-500 mt-0.5">
-                    Signal history — {{ 'all strategies' if tf == 'all' else tf_labels.get(tf, tf) }}
+                    Signal history — {{ '1D-1H' if tf == 'all' else tf_labels.get(tf, tf) }}
                     · arrival {% if filters.date_from %}from {{ filters.date_from }}{% if filters.date_from == week_start %} (this week){% endif %}{% else %}all dates{% endif %}{% if filters.date_to %} to {{ filters.date_to }}{% endif %}
                 </p>
             </div>
@@ -84,37 +84,17 @@
                             <option value="SHORT" {% if filters.direction == 'SHORT' %}selected{% endif %}>SHORT</option>
                         </select>
                     </div>
-                    <div>
-                        <label class="block text-xs text-gray-500 mb-1">TF</label>
-                        <select name="tf"
-                            class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white focus:outline-none focus:ring-1 focus:ring-accent-blue">
-                            <option value="all">All</option>
-                            {% for key, label in tf_labels.items() if key not in ('1h', '1w') %}
-                            <option value="{{ key }}" {% if tf == key %}selected{% endif %}>{{ label }}</option>
-                            {% endfor %}
-                        </select>
-                    </div>
-                    {% if segment != 'crypto' %}
-                    {% if segment == 'global' %}
-                        {% set market_options = [('fx', 'FX'), ('index', 'Index'), ('metal', 'Metal'), ('oil', 'Oil')] %}
-                    {% else %}
-                        {% set market_options = [('crypto', 'Crypto'), ('fx', 'FX'), ('index', 'Index'), ('metal', 'Metal'), ('oil', 'Oil')] %}
-                    {% endif %}
+                    {# 12.12: TF secici kalkti -- yalniz 1D acik (4H / 1W kapali). ?tf=1h eski kayitlar icin URL'den. #}
+                    {% if not segment %}{# 12.12: yalniz Crypto / FX (acilir liste); FX = kripto disi hepsi (index / metal / oil) #}
+                    {% set mt = filters.market_types[0] if filters.market_types|length == 1 else '' %}
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">MARKET</label>
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            {% for value, label in market_options %}
-                            <label class="cursor-pointer select-none">
-                                <input type="checkbox" name="market_type" value="{{ value }}"
-                                    class="peer sr-only" {% if value in filters.market_types %}checked{% endif %}>
-                                <span class="inline-flex items-center px-3 py-2 rounded-lg border text-sm transition
-                                    border-dark-600 bg-dark-700 text-gray-400 hover:text-white
-                                    peer-checked:bg-accent-blue/15 peer-checked:border-accent-blue peer-checked:text-accent-blue">
-                                    {{ label }}
-                                </span>
-                            </label>
+                        <select name="market_type"
+                            class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white focus:outline-none focus:ring-1 focus:ring-accent-blue">
+                            {% for value, label in [('', 'All'), ('crypto', 'Crypto'), ('fx', 'FX')] %}
+                            <option value="{{ value }}" {% if mt == value %}selected{% endif %}>{{ label }}</option>
                             {% endfor %}
-                        </div>
+                        </select>
                     </div>
                     {% endif %}
                     <div>
@@ -325,7 +305,7 @@
                                 {% elif em == 'fvg' %}
                                 <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-accent-blue/15 text-accent-blue" title="Fiyat girise donmeden TP yolunun %50'sini gitti: emir geride kalan en yakin FVG'ye tasindi (1D)">FVG</span>
                                 {% elif em == 'mss' %}
-                                <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400" title="Giris: purge oncesi son swing (MSS)">MSS</span>
+                                <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400" title="{% if signal.far_mss_from is not none %}Uzak giriş (RR > 4) MSS'e taşındı · eski giriş {{ signal.far_mss_from|fmt_price }}{% else %}Giris: purge oncesi son swing (MSS){% endif %}">MSS</span>
                                 {% else %}
                                 <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-accent-blue/15 text-accent-blue" title="Giris: CISD blogunun ilk mumunun acilisi">CISD</span>
                                 {% endif %}

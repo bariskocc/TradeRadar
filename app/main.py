@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select, func, desc, case, or_, and_, cast, Integer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import BASE_DIR
+from app.config import ACCESS_TOKEN_EXPIRE_MINUTES, BASE_DIR
 from app.logging_config import recent_issues, setup_logging
 from app.database import init_db, get_db
 from app.models import Signal, EventLog, SetupJournal, PaperTrade
@@ -28,6 +28,7 @@ from app.telegram import is_configured as tg_is_configured
 from app.auth import verify_credentials, create_access_token, get_current_user
 from app.scanner import run_scan, SMT_QUALITY_BONUS, MAX_QUALITY_SCORE, smt_bonus_for
 from app.market_data import market_data
+from app.auto_trader import trader as auto_trader
 
 # Uvicorn app'i import eder etmez logu kur; boyle her giris noktasinda (run.py,
 # dogrudan `uvicorn app.main:app`) karar loglari gorunur.
@@ -104,7 +105,7 @@ scan_state: dict = {"running": False, "last_run": None, "last_result": None}
 # 22.11 (kullanici): 1W-4H stratejisi kapatildi (config.W1_ENABLED) -- butun sayfalardan (Dashboard, Signals, Open Signals,
 # Radar, Calendar, Analytics, Journal, Eliminated, Potential, Score Table, Charts isaretleri) ve TOPLAM R'den cikar.
 # Kayitlar DB'de duruyor. 1H (28.09 kapali) bu listede DEGIL: gecmis islemleri sayilmaya devam ediyor.
-HIDDEN_TFS = ("1w",)
+HIDDEN_TFS = ("1w", "4h")   # 12.12 (kullanici): 4H-15M de kapatildi (scanner.D4_CRYPTO_ENABLED) -- gecmis 4H islemleri her yerden gizli
 # 29.11 (kullanici): 4H kripto disi (FX + metal + endeks + petrol) kapatildi (scanner.D4_NON_CRYPTO_ENABLED) -- gecmis sinyalleri
 # de ayni sekilde her yerden ve TOPLAM R'den cikar. Journal olcmeye devam eder (Journal / Eliminated sayfalari gostermeye devam).
 HIDDEN_TF_NON_CRYPTO = ("4h",)
@@ -132,7 +133,7 @@ def _parse_tf(raw: str | None) -> str:
     v = (raw or "").strip().lower()
     if v in ("1d", "1h"):   # 29.11: S/D kapatildi -- ("sd", "sd1h", "sd15m") artik kabul edilmez
         return v
-    return "4h"
+    return "1d"   # 12.12: 4H kapatildi, varsayilan 1D
 
 
 def _tf_label(tf: str) -> str:
@@ -188,7 +189,7 @@ RADAR_STATE_META = {
     "corr_open":      {"label": "Correlated pair open",       "color": "purple", "rank": 8},
     "duplicate":      {"label": "Setup already saved",        "color": "purple", "rank": 9},
     "deleted_before": {"label": "Deleted once (not reopened)", "color": "purple", "rank": 9},
-    "market_off":     {"label": "4H closed for non-crypto (setup only)", "color": "dim", "rank": 9},
+    "market_off":     {"label": "Strategy closed (setup only)", "color": "dim", "rank": 9},
     "low_quality":    {"label": "Low quality (score < min)",  "color": "gray",   "rank": 10},
     "no_confirm":     {"label": "No key level / strong CISD", "color": "gray",   "rank": 10},
     # detect_crt_setup'in setup'a cevirmeden eledigi CRT (setup yoksa en guncel adayin nedeni).
@@ -220,7 +221,9 @@ async def lifespan(app: FastAPI):
     await init_db()
     await market_data.start()
     await news.start()
+    await auto_trader.start()   # 09.12: BingX otomatik islem -- AUTO_TRADE_ENABLED + anahtar yoksa baslamaz
     yield
+    await auto_trader.stop()
     await news.stop()
     await market_data.stop()
 
@@ -358,7 +361,7 @@ async def login(request: Request, username: str = Form(...), password: str = For
         key="access_token",
         value=token,
         httponly=True,
-        max_age=60 * 60 * 24,
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,   # 10.12: token ile ayni sure (30 gun)
         samesite="lax",
     )
     return response
@@ -504,7 +507,7 @@ _TSI = timezone(TSI_OFFSET)
 # IZLEME.md -> "Kismi kar vs BE-only". Olcum yapilinca esigi yukselt ya da hatirlatmayi kaldir.
 PARTIAL_REVIEW_MIN_TRADES = 150   # 03.10 (kullanici): 25 -> 100; 22.11: 100 -> 150 (kismi kar 4H/1D'de kapandi)
 # 1H-5M 28.09'da kapandi (1W-4H geldi); gecmis 1H islemleri Signals sayfasinda duruyor.
-_DASH_TFS = ("4h", "1d")   # 22.11: 1W kapatildi (HIDDEN_TFS)
+_DASH_TFS = ("1d",)   # 22.11: 1W kapatildi; 12.12: 4H kapatildi (HIDDEN_TFS)
 # "FX" = kripto disi tum seans sembolleri (fx/metal/endeks/petrol).
 _DASH_MARKETS = (
     ("crypto", "Crypto", ("crypto",)),
@@ -646,6 +649,7 @@ async def _period_activity(db: AsyncSession, start: datetime, end: datetime) -> 
         SetupJournal.first_seen >= s0,
         SetupJournal.first_seen < e0,
         SetupJournal.best_stage.notin_(tuple(PRE_SETUP_STAGES)),
+        SetupJournal.strategy.notin_(("sd", "sd1h", "sd15m") + HIDDEN_TFS),   # 12.12: gizli stratejiler (1W, 4H) sayilmaz
     )
     setups = (await db.execute(select(func.count()).select_from(SetupJournal).where(*in_range))).scalar() or 0
     signals = (await db.execute(
@@ -702,6 +706,68 @@ def _monthly_breakdown(tf: str, closed, now: datetime) -> list[dict]:
     return rows
 
 
+def _equity_svg(rs: list[float], w: int = 320, h: int = 84, pad: int = 4) -> dict | None:
+    """12.12 (kullanici): kumulatif R cizgisi -- sunucuda SVG noktalari (Chart.js yok, tema renkleri CSS'ten)."""
+    if len(rs) < 2:
+        return None
+    eq, acc = [0.0], 0.0
+    for r in rs:
+        acc += r
+        eq.append(acc)
+    lo, hi = min(eq), max(eq)
+    span = (hi - lo) or 1.0
+    step = (w - 2 * pad) / (len(eq) - 1)
+
+    def y(v):
+        return round(pad + (hi - v) / span * (h - 2 * pad), 1)
+
+    pts = " ".join(f"{round(pad + i * step, 1)},{y(v)}" for i, v in enumerate(eq))
+    return {"w": w, "h": h, "points": pts, "zero_y": y(0.0), "last": round(eq[-1], 2),
+            "area": f"{pad},{y(0.0)} {pts} {round(pad + (len(eq) - 1) * step, 1)},{y(0.0)}"}
+
+
+def _risk_stats(trades: list[Signal]) -> dict:
+    """12.12 (kullanici): kartin yanindaki "Risk & edge" kutusu. `trades` kapanis sirasinda (eskiden yeniye)."""
+    rs = [float(s.rr_value) for s in trades if s.rr_value is not None]
+    outs = [_trade_outcome(s) for s in trades]
+    wins = [float(s.rr_value or 0) for s, o in zip(trades, outs) if o == "win"]
+    losses = [float(s.rr_value or 0) for s, o in zip(trades, outs) if o == "loss"]
+    gross_w = sum(r for r in rs if r > 0)
+    gross_l = -sum(r for r in rs if r < 0)
+    peak = acc = 0.0
+    max_dd = 0.0
+    for r in rs:
+        acc += r
+        peak = max(peak, acc)
+        max_dd = max(max_dd, peak - acc)
+    cur_dd = peak - acc
+    # Seriler: BE seriyi bozmaz (ne kazanc ne kayip).
+    wl = [o for o in outs if o in ("win", "loss")]
+    cur_kind, cur_n = (wl[-1], 0) if wl else (None, 0)
+    for o in reversed(wl):
+        if o != cur_kind:
+            break
+        cur_n += 1
+    longest_l = run = 0
+    for o in wl:
+        run = run + 1 if o == "loss" else 0
+        longest_l = max(longest_l, run)
+    plan = [float(s.planned_rr) for s in trades if s.planned_rr is not None]
+    return {
+        "n": len(rs),
+        "profit_factor": round(gross_w / gross_l, 2) if gross_l > 0 else None,
+        "max_dd": round(max_dd, 2),
+        "cur_dd": round(cur_dd, 2),
+        "streak": (f"{cur_n}{'W' if cur_kind == 'win' else 'L'}" if cur_kind else None),
+        "streak_win": cur_kind == "win",
+        "longest_loss": longest_l,
+        "avg_win": round(sum(wins) / len(wins), 2) if wins else None,
+        "avg_loss": round(sum(losses) / len(losses), 2) if losses else None,
+        "avg_plan_rr": round(sum(plan) / len(plan), 2) if plan else None,
+        "equity": _equity_svg(rs),
+    }
+
+
 def _strategy_cards(all_signals, closed, open_tf_counts, now: datetime) -> list[dict]:
     """Strateji basina tum zamanlar istatistigi: toplam + Crypto/FX + son 7 gun + ay ay kirilim."""
     cards = []
@@ -731,8 +797,47 @@ def _strategy_cards(all_signals, closed, open_tf_counts, now: datetime) -> list[
             "last7_n": len(week),
             "open_count": int(open_tf_counts.get(tf, 0)),
             "low_sample": n_closed < _LOW_SAMPLE_ALL,
+            "risk": _risk_stats([s for ca, s in sorted(
+                ((ca, s) for ca, s in closed if (s.timeframe or "4h") == tf), key=lambda x: (x[0], x[1].id or 0))]),
         })
     return cards
+
+
+async def _fill_rate(db: AsyncSession, tf: str = "1d") -> dict | None:
+    """12.12: Setup Journal'da sinyale donen (waiting / week_close) setuplarin kaci doldu -- Journal'in basladigi andan.
+    Dolmadan silinen sinyal `signals`'tan gidiyor, payda bu yuzden Journal'dan."""
+    since = (await db.execute(select(func.min(SetupJournal.first_seen)).where(SetupJournal.strategy == tf))).scalar()
+    if since is None:
+        return None
+    became = (await db.execute(select(func.count()).select_from(SetupJournal).where(
+        SetupJournal.strategy == tf, SetupJournal.best_stage.in_(("waiting", "week_close"))))).scalar() or 0
+    filled = (await db.execute(select(func.count()).select_from(Signal).where(
+        _tf_filter(tf), Signal.entry_filled_time.is_not(None), Signal.created_at >= since))).scalar() or 0
+    if not became:
+        return None
+    return {"filled": filled, "became": became, "pct": round(min(100.0, filled / became * 100), 0)}
+
+
+async def _potential_period(db: AsyncSession, start: datetime, end: datetime, kind: str) -> dict | None:
+    """12.12 (kullanici): donemde POTANSIYEL bildirilen 1D setuplar -- Potential Signals sayfasinin ayni hesabi
+    (`build_potential_signals`, sonuc TP once mi; TP dolup / dolmadan ayri)."""
+    from app.potential_signals import build_potential_signals
+    try:
+        d_from = "" if kind == "all" else start.astimezone(_TSI).strftime("%Y-%m-%d")
+        d_to = "" if kind == "all" else (end - timedelta(seconds=1)).astimezone(_TSI).strftime("%Y-%m-%d")
+        data = await build_potential_signals(db, tf="1d", date_from=d_from, date_to=d_to, store=market_data.store)
+    except Exception:
+        log.exception("dashboard: potential ozeti okunamadi")
+        return None
+    res = data["results"]
+    return {
+        "total": data["counts"].get("all", 0),
+        "signal": data["counts"].get("signal", 0),
+        "tp": res.get("tp", 0), "tp_nofill": res.get("tp_nofill", 0),
+        "sl": res.get("sl", 0), "be": res.get("be", 0) + res.get("be50", 0),
+        "open": res.get("open", 0) + res.get("filled", 0),
+        "qs": urlencode({"date_from": d_from, "date_to": d_to}),
+    }
 
 
 def _fx_week_state(now: datetime) -> dict:
@@ -777,14 +882,15 @@ async def _dashboard_live_context(db: AsyncSession) -> dict:
     else:
         status, status_label = "ok", "Healthy"
 
+    # 12.12 (kullanici): "tum zamanlar" yalniz 1D -- strateji karti ile ayni kume (eski 1H islemleri saymaz).
     totals = (await db.execute(
-        select(func.count(), func.sum(Signal.rr_value)).where(Signal.result.isnot(None), _visible_tf())
+        select(func.count(), func.sum(Signal.rr_value)).where(Signal.result.isnot(None), _visible_tf(), _tf_filter("1d"))
     )).one()
     # W/L/BE: _trade_outcome ile ayni kural (kismi karli BE -> BE).
     outcome_n = {"win": 0, "loss": 0, "breakeven": 0}
     for res, ex, n in (await db.execute(
         select(Signal.result, Signal.exit_reason, func.count())
-        .where(Signal.result.isnot(None), _visible_tf()).group_by(Signal.result, Signal.exit_reason)
+        .where(Signal.result.isnot(None), _visible_tf(), _tf_filter("1d")).group_by(Signal.result, Signal.exit_reason)
     )).all():
         key = "breakeven" if ex == "be" else res
         outcome_n[key] = outcome_n.get(key, 0) + int(n)
@@ -878,7 +984,7 @@ async def _dashboard_live_context(db: AsyncSession) -> dict:
             Signal.closed_at.is_not(None),
             Signal.partial_size.is_(None),
             Signal.reached_50pct.is_(True),
-            Signal.timeframe.in_(("4h", "1d")),
+            Signal.timeframe.in_(("1d",)),   # 12.12: 4H kapatildi
             Signal.entry_filled_time >= datetime(2026, 11, 22),
         )
     ) or 0)
@@ -952,9 +1058,41 @@ async def dashboard(
         "period": {"kind": kind, "offset": offset, "label": label},
         "summary": summary,
         "activity": await _period_activity(db, start, end),
+        "potential": await _potential_period(db, start, end, kind),
         "strategies": _strategy_cards(all_signals, closed, live["open_tf_counts"], now),
+        "fill_rate": await _fill_rate(db, "1d"),
+        "auto": await _auto_trade_card(db),
         **live,
     })
+
+
+async def _auto_trade_card(db: AsyncSession) -> dict | None:
+    """12.12 (kullanici): Dashboard'da BingX otomatik islem ozeti (auto_trader.status ile ayni kaynak)."""
+    try:
+        st = await auto_trader.status(db)
+    except Exception:
+        log.exception("dashboard: auto trade ozeti okunamadi")
+        return None
+    rows = st["rows"]
+    if st["paused"]:
+        state, tone = "Paused", "warn"
+    elif st["running"]:
+        state, tone = "Running", "ok"
+    elif st["enabled"]:
+        state, tone = "Starting", "warn"
+    else:
+        state, tone = "Off", "off"
+    return {
+        "state": state, "tone": tone, "demo": st["demo"], "pause_reason": st["pause_reason"],
+        "balance": st["balance"], "capital": st["capital"], "pnl": st["pnl_total"],
+        "margin_used": st["margin_used"], "margin_cap": st["margin_cap"],
+        "n_open": sum(1 for r in rows if r.status == "open"),
+        "n_pending": sum(1 for r in rows if r.status == "pending"),
+        "n_closed": st["n_closed"], "wins": st["wins"], "losses": st["losses"],
+        "r_exchange": round(st["r_exchange"], 2), "r_engine": round(st["r_engine"], 2),
+        "min_score": st["min_score"],
+        "last": [r for r in rows if r.status in ("open", "pending", "closed")][:4],
+    }
 
 
 @app.get("/dashboard/live", response_class=HTMLResponse)
@@ -1005,7 +1143,7 @@ async def _render_signals_page(
 
     # Tek sayfada uc strateji (TF sutunu); tf yalniz istege bagli filtre (14.09).
     tf = (tf or "all").strip().lower()
-    tf = tf if tf in ("4h", "1d", "1h") else "all"
+    tf = tf if tf in ("1d", "1h") else "all"   # 12.12: 4H kapatildi
     arrival_date_col = Signal.created_at
 
     # Arrival date varsayilani: bu haftanin Pazartesi'si (TSI). Parametre HIC yoksa uygulanir;
@@ -1022,10 +1160,13 @@ async def _render_signals_page(
         normalized_market_values.extend([v for v in value.split(",") if v])
 
     selected_markets = [m.strip().lower() for m in normalized_market_values if m and m.strip()]
-    allowed_markets = {"crypto", "fx", "index", "metal", "oil"}
-    selected_markets = [m for m in selected_markets if m in allowed_markets]
+    # 12.12 (kullanici): filtrede yalniz Crypto / FX -- FX = kripto disi hepsi (index / metal / oil dahil). Eski
+    # index|metal|oil linkleri FX'e duser.
+    selected_markets = sorted({"crypto" if m == "crypto" else "fx" for m in selected_markets
+                               if m in ("crypto", "fx", "index", "metal", "oil")})
     if not selected_markets and segment:
-        selected_markets = list(SIGNAL_SEGMENT_MARKETS[segment])
+        selected_markets = ["crypto"] if segment == "crypto" else ["fx"]
+    db_markets = [x for m in selected_markets for x in (("crypto",) if m == "crypto" else ("fx", "index", "metal", "oil"))]
 
     def _tsi_day_start(value: str) -> datetime | None:
         # Tarih alanlari TSI gunu (tablodaki ARRIVAL da TSI gosteriliyor).
@@ -1038,8 +1179,8 @@ async def _render_signals_page(
     conds = [_visible_tf()]
     if tf != "all":
         conds.append(_tf_filter(tf))
-    if selected_markets:
-        conds.append(Signal.market_type.in_(selected_markets))
+    if db_markets:
+        conds.append(Signal.market_type.in_(db_markets))
     if symbol:
         conds.append(Signal.symbol.ilike(f"%{symbol}%"))
     if direction:
@@ -1069,15 +1210,8 @@ async def _render_signals_page(
     total = count_result.scalar()
     total_pages = max(1, (total + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
 
-    status_priority = case(
-        (Signal.status == "active", 0),
-        (Signal.status == "waiting_entry", 1),
-        (Signal.status == "pending_cisd", 2),
-        (Signal.status == "breakeven", 3),
-        (Signal.status == "expired", 4),
-        else_=5,
-    )
-    query = query.order_by(status_priority.asc(), desc(arrival_date_col))
+    # 12.12 (kullanici): varsayilan sira gelis zamani, en yeni en ustte (eskiden once durum: active > waiting > kapali).
+    query = query.order_by(desc(arrival_date_col), desc(Signal.id))
     query = query.offset((page - 1) * ITEMS_PER_PAGE).limit(ITEMS_PER_PAGE)
     result = await db.execute(query)
     signals = result.scalars().all()
@@ -1283,7 +1417,7 @@ def _fmt_age(ts) -> str:
 
 async def _open_signals_context(db: AsyncSession, tab: str, tf: str) -> dict:
     tab = tab if tab in ("all", "active", "waiting") else "all"
-    tf = tf if tf in ("all", "4h", "1d", "1h") else "all"
+    tf = tf if tf in ("all", "1d", "1h") else "all"   # 12.12: 4H kapatildi
     result = await db.execute(select(Signal).where(Signal.status.in_(_OPEN_STATUSES), _visible_tf()))
     open_signals = result.scalars().all()
 
@@ -1363,10 +1497,8 @@ async def _open_signals_context(db: AsyncSession, tab: str, tf: str) -> dict:
             "age": _fmt_age(since),
         })
 
-    # Once aktifler, sonra waiting entry, en son waiting MSS; her grupta en yeni ustte.
-    rank = {"active": 0, "waiting_entry": 1, "pending_cisd": 2}
-    rows.sort(key=lambda r: r["since"] or datetime.min, reverse=True)
-    rows.sort(key=lambda r: rank.get(r["sig"].status, 9))
+    # 12.12 (kullanici): gelis zamani (kayit), en yeni en ustte -- eskiden once aktifler, sonra bekleyenler.
+    rows.sort(key=lambda r: (r["sig"].created_at or datetime.min, r["sig"].id or 0), reverse=True)
 
     live = [r["live_r"] for r in rows if r["sig"].status == "active" and r["live_r"] is not None]
     return {
@@ -1465,7 +1597,7 @@ async def watchlist_page(request: Request, db: AsyncSession = Depends(get_db)):
 async def eliminated_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    tf: str = Query(default="all"),
+    tf: str = Query(default="1d"),   # 12.12: sayfa yalniz 1D (build_eliminated yok sayar)
     market: str = Query(default="all"),
     days: int = Query(default=30),
     gate: str = Query(default="all"),
@@ -1505,7 +1637,7 @@ async def calendar_page(
     if not user:
         return RedirectResponse(url="/login", status_code=303)
     from app.signal_calendar import build_month, _day
-    tf = tf if tf in ("all", "4h", "1d") else "all"
+    tf = tf if tf in ("all", "1d") else "all"   # 12.12: 4H kapatildi
     market = market if market in ("all", "crypto", "fx") else "all"
     offset = max(-520, min(0, offset))
     start, end, label = _period_range("month", offset)
@@ -1558,7 +1690,7 @@ async def pairs_page(
     if not user:
         return RedirectResponse(url="/login", status_code=303)
     from app import pair_summary as ps
-    tf = tf if tf in ("all", "4h", "1d") else "all"
+    tf = tf if tf in ("all", "1d") else "all"   # 12.12: 4H kapatildi
     market = market if market in ("all", "crypto", "fx") else "all"
     days = days if days in ("all", "7", "30", "90") else "all"
     conds = [_visible_tf()]
@@ -1589,79 +1721,124 @@ async def pairs_page(
     })
 
 
-@app.get("/chs", response_class=HTMLResponse)
-async def chs_page(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    view: str = Query(default="signals"),
-    tab: str = Query(default="all"),
-    market: str = Query(default="all"),
-    direction: str = Query(default="all"),
-    ema: str = Query(default="all"),
-    origin: str = Query(default="all"),
-    date_from: str | None = Query(default=None),
-):
-    """CHS -- CHoCH + Sweep + FVG (06.12, kullanici): olcum modu, sinyal / Telegram yok. Veri app/chs_pages.py."""
+@app.get("/auto-trade", response_class=HTMLResponse)
+async def auto_trade_page(request: Request, db: AsyncSession = Depends(get_db),
+                          msg: str | None = Query(default=None), ok: int = Query(default=1),
+                          view: str = Query(default="overview"), days: int = Query(default=0)):
+    """BingX otomatik islem (09.12, kullanici -- TODO 5q): durum, sanal bakiye, emirler (overview) ve Bot vs BingX
+    karsilastirmasi (compare). Hesap app/auto_trader.py."""
     user = get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
-    from app import chs_pages as cp
-    from app.models import ChsSignal
-    view = view if view in ("signals", "radar", "stats") else "signals"
-    tab = tab if tab in ("all", "open", "waiting", "active", "closed") else "all"
-    market = market if market in ("all", "crypto", "fx", "metal", "index", "oil") else "all"
-    direction = direction if direction in ("all", "LONG", "SHORT") else "all"
-    ema = ema if ema in ("all", "ok", "against") else "all"
-    origin = origin if origin in ("all", "live", "backfill") else "all"
-    conds = []
-    if market != "all":
-        conds.append(ChsSignal.market == market)
-    if direction != "all":
-        conds.append(ChsSignal.direction == direction)
-    if ema == "ok":
-        conds.append(ChsSignal.ema_ok.is_(True))
-    elif ema == "against":
-        conds.append(ChsSignal.ema_ok.is_(False))
-    if origin == "live":
-        conds.append(ChsSignal.backfill.is_(False))
-    elif origin == "backfill":
-        conds.append(ChsSignal.backfill.is_(True))
-    # Tarih: FVG (emir) zamani, TSİ gunu. Parametre hic yoksa bu haftanin Pazartesi'si (Signals sayfasi gibi), bos = hepsi.
-    if date_from is None:
-        since = cp.week_start_utc()
-        date_from = (since + cp.TSI).strftime("%Y-%m-%d")
-    elif date_from:
-        try:
-            since = datetime.strptime(date_from, "%Y-%m-%d") - cp.TSI
-        except ValueError:
-            since, date_from = None, ""
-    else:
-        since = None
-    if since is not None:
-        conds.append(ChsSignal.fvg_time >= since)
-    rows = list((await db.execute(select(ChsSignal).where(*conds).order_by(ChsSignal.fvg_time.desc()))).scalars().all())
-    store = getattr(market_data, "store", None)
-    ctx = {"user": user, "active_page": "chs", "chs_view": view, "tab": tab, "market": market, "direction": direction,
-           "ema": ema, "origin": origin, "date_from": date_from,
-           "filter_qs": urlencode({"market": market, "direction": direction, "ema": ema, "origin": origin,
-                                   "date_from": date_from or ""})}
-    if view == "signals":
-        tabs = {"all": rows, "open": [r for r in rows if r.status in ("waiting", "active")],
-                "waiting": [r for r in rows if r.status == "waiting"],
-                "active": [r for r in rows if r.status == "active"],
-                "closed": [r for r in rows if r.status not in ("waiting", "active")]}
-        ctx.update(counts={k: len(v) for k, v in tabs.items()}, rows=cp.signal_rows(tabs[tab], store),
-                   summary=cp.agg(rows))
-    elif view == "stats":
-        ctx.update(stats=cp.build_stats(rows))
-    else:
-        open_rows = (await db.execute(select(ChsSignal.symbol, ChsSignal.status).where(
-            ChsSignal.status.in_(("waiting", "active"))))).all()
-        counts: dict = {}
-        for s, st in open_rows:
-            counts[(s, st)] = counts.get((s, st), 0) + 1
-        ctx.update(radar=cp.radar_rows(counts))
-    return templates.TemplateResponse(request=request, name="chs.html", context=ctx)
+    view = view if view in ("overview", "compare") else "overview"
+    days = days if days in (0, 7, 30, 90) else 0
+    st = await auto_trader.status(db)
+    cmp = await auto_trader.compare(db, days or None) if view == "compare" else None
+    return templates.TemplateResponse(request=request, name="auto_trade.html", context={
+        "user": user, "active_page": "auto_trade", "st": st, "msg": msg, "msg_ok": bool(ok),
+        "view": view, "days": days, "cmp": cmp})
+
+
+@app.post("/auto-trade/{action}")
+async def auto_trade_action(request: Request, action: str):
+    """Baglanti testi (2 imzali okuma istegi) / durdur / devam. Ayarlar .env'den, sayfadan degismez."""
+    if not get_current_user(request):
+        return RedirectResponse(url="/login", status_code=303)
+    msg, ok = "", 1
+    if action == "test":
+        res = await auto_trader.test_connection()
+        ok = int(res["ok"])
+        msg = (f"Connection OK — balance {res.get('balance')}, position mode {'hedge' if res.get('dual') else 'one-way'}"
+               if res["ok"] else f"Connection failed: {res['msg']}")
+    elif action == "pause":
+        auto_trader.pause("paused from the page")
+        msg = "Paused. Open positions keep their SL/TP on the exchange."
+    elif action == "resume":
+        auto_trader.resume()
+        msg = "Resumed."
+    return RedirectResponse(url="/auto-trade?" + urlencode({"msg": msg, "ok": ok}), status_code=303)
+
+
+@app.get("/chs", response_class=HTMLResponse)
+async def chs_closed_redirect():
+    """09.12 (kullanici): CHS kapatildi -- eski /chs linkleri Dashboard'a. Eski route asagida yorumda."""
+    return RedirectResponse(url="/", status_code=303)
+
+
+# 09.12 (kullanici): CHS kapatildi -- route yorumda (geri acmak: yorumu kaldir, ustteki yonlendirmeyi sil).
+# @app.get("/chs", response_class=HTMLResponse)
+# async def chs_page(
+#     request: Request,
+#     db: AsyncSession = Depends(get_db),
+#     view: str = Query(default="signals"),
+#     tab: str = Query(default="all"),
+#     market: str = Query(default="all"),
+#     direction: str = Query(default="all"),
+#     ema: str = Query(default="all"),
+#     origin: str = Query(default="all"),
+#     date_from: str | None = Query(default=None),
+# ):
+#     """CHS -- CHoCH + Sweep + FVG (06.12, kullanici): olcum modu, sinyal / Telegram yok. Veri app/chs_pages.py."""
+#     user = get_current_user(request)
+#     if not user:
+#         return RedirectResponse(url="/login", status_code=303)
+#     from app import chs_pages as cp
+#     from app.models import ChsSignal
+#     view = view if view in ("signals", "radar", "stats") else "signals"
+#     tab = tab if tab in ("all", "open", "waiting", "active", "closed") else "all"
+#     market = market if market in ("all", "crypto", "fx", "metal", "index", "oil") else "all"
+#     direction = direction if direction in ("all", "LONG", "SHORT") else "all"
+#     ema = ema if ema in ("all", "ok", "against") else "all"
+#     origin = origin if origin in ("all", "live", "backfill") else "all"
+#     conds = []
+#     if market != "all":
+#         conds.append(ChsSignal.market == market)
+#     if direction != "all":
+#         conds.append(ChsSignal.direction == direction)
+#     if ema == "ok":
+#         conds.append(ChsSignal.ema_ok.is_(True))
+#     elif ema == "against":
+#         conds.append(ChsSignal.ema_ok.is_(False))
+#     if origin == "live":
+#         conds.append(ChsSignal.backfill.is_(False))
+#     elif origin == "backfill":
+#         conds.append(ChsSignal.backfill.is_(True))
+#     # Tarih: FVG (emir) zamani, TSİ gunu. Parametre hic yoksa bu haftanin Pazartesi'si (Signals sayfasi gibi), bos = hepsi.
+#     if date_from is None:
+#         since = cp.week_start_utc()
+#         date_from = (since + cp.TSI).strftime("%Y-%m-%d")
+#     elif date_from:
+#         try:
+#             since = datetime.strptime(date_from, "%Y-%m-%d") - cp.TSI
+#         except ValueError:
+#             since, date_from = None, ""
+#     else:
+#         since = None
+#     if since is not None:
+#         conds.append(ChsSignal.fvg_time >= since)
+#     rows = list((await db.execute(select(ChsSignal).where(*conds).order_by(ChsSignal.fvg_time.desc()))).scalars().all())
+#     store = getattr(market_data, "store", None)
+#     ctx = {"user": user, "active_page": "chs", "chs_view": view, "tab": tab, "market": market, "direction": direction,
+#            "ema": ema, "origin": origin, "date_from": date_from,
+#            "filter_qs": urlencode({"market": market, "direction": direction, "ema": ema, "origin": origin,
+#                                    "date_from": date_from or ""})}
+#     if view == "signals":
+#         tabs = {"all": rows, "open": [r for r in rows if r.status in ("waiting", "active")],
+#                 "waiting": [r for r in rows if r.status == "waiting"],
+#                 "active": [r for r in rows if r.status == "active"],
+#                 "closed": [r for r in rows if r.status not in ("waiting", "active")]}
+#         ctx.update(counts={k: len(v) for k, v in tabs.items()}, rows=cp.signal_rows(tabs[tab], store),
+#                    summary=cp.agg(rows))
+#     elif view == "stats":
+#         ctx.update(stats=cp.build_stats(rows))
+#     else:
+#         open_rows = (await db.execute(select(ChsSignal.symbol, ChsSignal.status).where(
+#             ChsSignal.status.in_(("waiting", "active"))))).all()
+#         counts: dict = {}
+#         for s, st in open_rows:
+#             counts[(s, st)] = counts.get((s, st), 0) + 1
+#         ctx.update(radar=cp.radar_rows(counts))
+#     return templates.TemplateResponse(request=request, name="chs.html", context=ctx)
 
 
 # 29.11 (kullanici): S/D stratejisi komple kapatildi -- route yorumda, eski link Dashboard'a duser (asagi).
@@ -1745,7 +1922,7 @@ async def score_table_page(request: Request, db: AsyncSession = Depends(get_db))
     user = get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
-    data = await build_score_table(db, request.query_params.get("tf") or "4h",
+    data = await build_score_table(db, request.query_params.get("tf") or "1d",   # 12.12: 4H sekmesi kalkti
                                    segment=request.query_params.get("seg") or "all")
     return templates.TemplateResponse(request=request, name="score_table.html", context={
         "user": user,
@@ -1783,7 +1960,7 @@ async def _journal_context(db: AsyncSession, tf: str, stage: str, symbol: str, d
     from app import setup_journal as journal
     from app.models import SetupJournal
 
-    tf = tf if tf in ("all", "4h", "1d", "1h") else "all"   # 29.11: S/D sekmeleri kapandi ("sd", "sd1h", "sd15m")
+    tf = tf if tf in ("all", "1d", "1h") else "all"   # 29.11: S/D sekmeleri kapandi; 12.12: 4H kapatildi
     stage = stage if stage in journal.STAGE_LABELS else "all"
     days = days if days in (1, 3, 7, 30, 90) else 7
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
@@ -1954,7 +2131,7 @@ async def sd_closed_redirect():
 async def analytics_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    tf: str = Query(default="4h"),
+    tf: str = Query(default="1d"),   # 12.12: 4H kapatildi
 ):
     user = get_current_user(request)
     if not user:

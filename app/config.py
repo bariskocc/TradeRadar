@@ -30,7 +30,7 @@ NEWS_ALERT_MINUTES = int(os.getenv("NEWS_ALERT_MINUTES", "15"))
 NEWS_MORNING_HOUR = int(os.getenv("NEWS_MORNING_HOUR", "9"))   # TSI
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{BASE_DIR / 'traderadar.db'}")
 
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 saat
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 gun (10.12, kullanici: telefonda her gun giris yapmasin; yalniz ev agi)
 
 # ──────────────────── Loglama ────────────────────
 # Scanner/CRT karar loglari (NEW WAITING, SKIPPED, BACKFILL FILL ...) INFO'dadir.
@@ -86,3 +86,22 @@ SD_5M_ENABLED = False
 # 1D yenileme burada yapilir. Periyodik REST TARAMA YOKTUR; tespit tamamen WS
 # olaylariyla (15m/4h kapanis) calisir. 0 => bakim dongusu kapali.
 MAINTENANCE_INTERVAL_SEC = int(os.getenv("MAINTENANCE_INTERVAL_SEC", "1800"))
+
+# ──────────────────── BingX otomatik islem (09.12, kullanici -- TODO 5q) ────────────────────
+# Motorun 1D sinyalleri BingX'e gercek emir olarak gider (app/auto_trader.py). Varsayilan KAPALI: .env'de
+# AUTO_TRADE_ENABLED=1 + anahtarlar olmadan hicbir emir istegi atilmaz. Ilk asama DEMO (VST) hesap.
+# Anahtar yalniz okuma + perpetual islem izinli olmali, PARA CEKME IZNI KAPALI, IP beyaz listesi acik.
+BINGX_API_KEY = os.getenv("BINGX_API_KEY", "").strip()
+BINGX_API_SECRET = os.getenv("BINGX_API_SECRET", "").strip()
+AUTO_TRADE_ENABLED = (os.getenv("AUTO_TRADE_ENABLED", "0").strip().lower() in ("1", "true", "yes"))
+AUTO_TRADE_DEMO = (os.getenv("AUTO_TRADE_DEMO", "1").strip().lower() not in ("0", "false", "no"))
+BINGX_TRADE_BASE_LIVE = "https://open-api.bingx.com"
+BINGX_TRADE_BASE_DEMO = "https://open-api-vst.bingx.com"
+AUTO_TRADE_TFS = tuple(t.strip() for t in os.getenv("AUTO_TRADE_TFS", "1d").split(",") if t.strip())
+AUTO_TRADE_CAPITAL = float(os.getenv("AUTO_TRADE_CAPITAL", "30"))         # sanal sermaye ($) -- demo 100k VST verse de
+AUTO_TRADE_RISK_PCT = float(os.getenv("AUTO_TRADE_RISK_PCT", "3"))        # islem basina risk, GUNCEL sanal bakiyeden
+AUTO_TRADE_MAX_POSITIONS = int(os.getenv("AUTO_TRADE_MAX_POSITIONS", "5"))  # acik pozisyon + bekleyen emir toplami
+AUTO_TRADE_MAX_MARGIN_PCT = float(os.getenv("AUTO_TRADE_MAX_MARGIN_PCT", "50"))  # toplam marj <= bakiyenin %50'si
+# BingX'e yalniz bu skor ve ustu (09.12, kullanici): motor sinyali 6'dan acar ("test tarafi"), borsaya 7+ gider.
+AUTO_TRADE_MIN_SCORE = float(os.getenv("AUTO_TRADE_MIN_SCORE", "7"))
+AUTO_TRADE_SYNC_SEC = int(os.getenv("AUTO_TRADE_SYNC_SEC", "30"))         # uzlastirma dongusu araligi

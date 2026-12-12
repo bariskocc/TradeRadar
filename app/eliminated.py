@@ -49,7 +49,7 @@ _GATES = [
     ("c1_weak", "C1 gövdesi küçük", "C1 gövdesi aralığının %30'undan küçük (yalnız 4H) — 01.12'de kapandı, eski kayıtlar"),
     ("c2_doji", "C2 doji", "C2 gövdesi aralığının %10'undan küçük — kararsız mum (yalnız 4H, 02.11)"),
     ("c2_second_sweep", "C2 önce öbür ucu süpürdü", "C2 iki ucu da süpürdü; yön ilk süpürülen uçtan, bu yön sonra süpürülen (24.10)"),
-    ("not_selected", "Başka CRT adayı seçildi", "Aynı anda birden çok CRT vardı, motor diğerini seçti"),
+    ("not_selected", "Başka CRT adayı seçildi", "Aynı anda birden çok CRT vardı, motor diğerini seçti — seçim anında hedefi zaten alınmış adaylar (motor onları bu yüzden bırakır) karar dilimine girmez (12.12)"),
     ("bias_mismatch", "1D bias ters", "Günlük bias işlem yönünün tersine"),
     ("target_taken", "Hedef önceden alınmış", "TP seviyesi setup oluşmadan fiyatça alınmıştı"),
     ("low_quality", "Skor eşiğin altında", "Kalite skoru eşiğin altında (4H/1D 7, 1W 6)"),
@@ -69,7 +69,7 @@ _GATES = [
     ("liq_unswept", "Yakın asıl likidite alınmadı", "C2 ucunun hemen ötesindeki (≤ 0.1 ATR) alınmamış HTF swing / eşit dip-tepe süpürülmeden giriş yok (28.10); süpürülmediyse elendi"),
     ("liq_unswept_ltf", "Yakın LTF likiditesi alınmadı", "C2 ucunun ≤ 0.25 ATR ötesindeki alınmamış büyük LTF swing'i (13.11) — 01.12'de kapandı (1D, sonra 4H), eski kayıtlar"),
     ("no_confirm", "Teyit yok", "Key level teması da güçlü CISD de yok — skor yalnız C2 rengi, bias, fitil, IFVG'den (4H kripto, 02.11)"),
-    ("same_setup", "Aynı setup başka coinde", "Aynı C1/C2 mumundan aynı yönde başka kripto sembolde sinyal vardı (28.10)"),
+    ("same_setup", "Aynı setup başka coinde", "Aynı C1/C2 mumundan aynı yönde başka kripto sembollerde kota (1D 3) doluydu, bu setup onları geçemedi (28.10; 12.12 skor sırası)"),
     ("corr_open", "Korele paritede açık işlem", "Bağlantılı paritede zaten açık işlem vardı"),
     ("has_open", "Sembolde açık sinyal", "Aynı sembol ve stratejide açık sinyal vardı"),
     ("duplicate", "Zaten kayıtlı", "Aynı setup daha önce kaydedilmişti"),
@@ -125,6 +125,18 @@ VERDICT_META = {
     "na": ("Tanım gereği", "text-gray-500", "fiyat girişten önce TP'ye gittiği için elendi — TP önce ölçüsü anlamsız"),
     "closed": ("Kapandı", "text-gray-500", "filtre kapatıldı — artık eleme yapmıyor; satırlar kapanmadan önceki elemeler"),
 }
+
+
+def _ns_taken_cond():
+    """12.12 (kullanici): `not_selected` adayi secim aninda hedefi zaten alinmis oldugu icin mi dustu? Motor adaylari once
+    "hedefi duran" kademesiyle siralar; hedefi alinmis aday kapanmis C2'siyle bile kaybeder ve Journal'da "TP once" gorunur
+    (tanim geregi -- sayfa onu "Kazanc kesiyor" diye basiyordu). Bayrak `features.ns_target_consumed` (12.12+); bayraksiz eski
+    satirda yaklasik: TP sonucu, kayit anindaki (ya da daha onceki) mumda. Bu satirlar karar dilimine girmez. SQL ifadesi."""
+    t = SetupJournal
+    flag = func.json_extract(t.features, "$.ns_target_consumed")
+    return and_(t.best_stage == "not_selected",
+                or_(flag == 1, and_(flag.is_(None), t.outcome.in_(TP_FIRST), t.outcome_at.isnot(None),
+                                    t.levels_at.isnot(None), t.outcome_at <= t.levels_at)))
 
 
 def _ltf_liq_cond():
@@ -276,7 +288,7 @@ def _base_filters(tf: str, market: str, days: int, symbol: str, eliminated: bool
         flt.append(t.strategy == tf)
     else:
         # S/D (03.11) kendi sekmesinde okunur, CRT ozetine karismaz; 1W 22.11'de kapatildi (main.HIDDEN_TFS)
-        flt.append(t.strategy.notin_(("sd", "sd1h", "sd15m", "1w")))
+        flt.append(t.strategy.notin_(("sd", "sd1h", "sd15m", "1w", "4h")))   # 12.12: 4H kapatildi
     if market == "crypto":
         flt.append(t.market_type == "crypto")
     elif market == "fx":
@@ -291,9 +303,8 @@ def _base_filters(tf: str, market: str, days: int, symbol: str, eliminated: bool
 async def _signal_reference(db: AsyncSession, tf: str, market: str, days: int) -> dict:
     """Ayni donemde gercekten acilan sinyaller (kapanis zamanina gore): W/L/BE + gercek R -- kiyas icin."""
     flt = [Signal.closed_at.is_not(None), Signal.result.is_not(None),
-           or_(Signal.timeframe.is_(None), Signal.timeframe != "1w"),   # 22.11: 1W kapatildi
-           # 29.11: 4H kripto disi kapatildi, gecmis sinyalleri gizli (main._visible_tf ile ayni kural)
-           or_(func.coalesce(Signal.timeframe, "4h") != "4h", func.coalesce(Signal.market_type, "crypto") == "crypto")]
+           # 22.11: 1W, 12.12: 4H kapatildi (main.HIDDEN_TFS ile ayni kural; timeframe NULL = eski 4H)
+           func.coalesce(Signal.timeframe, "4h").notin_(("1w", "4h"))]
     if tf != "all":
         flt.append(Signal.timeframe == tf)
     if market == "crypto":
@@ -342,9 +353,11 @@ def _base_counts(items: list[tuple[str, str]], skip: str = "") -> tuple[int, int
     return w, l_
 
 
-async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "all", days: int = 30,
+async def build_eliminated(db: AsyncSession, *, tf: str = "1d", market: str = "all", days: int = 30,
                            gate: str = "all", result: str = "all", symbol: str = "", page: int = 1) -> dict:
-    tf = tf if tf in ("all", "4h", "1d", "1h") else "all"   # 22.11: 1W kapatildi
+    # 12.12 (kullanici): sayfa YALNIZ 1D -- 4H / 1W kapali; "Hepsi" eski 1H satirlarini da katiyordu. `tf` parametresi
+    # yok sayilir (eski linkler 1D'ye duser); ic yardimcilar (_baseline, watchlist) strateji almaya devam eder.
+    tf = "1d"
     market = market if market in ("all", "crypto", "fx") else "all"
     days = days if days in DAYS_CHOICES else 30
     gate = gate if gate in GATE_LABELS else "all"
@@ -356,7 +369,8 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "all", market: str = "
     # 1) Filtre tablosu: SQL'de gruplanir (tum zamanlar ~11k satir).
     win_r = func.sum(case((t.outcome == "win", t.rr), else_=0.0))
     # Karar dilimi: RR >= 2 -- RR kapisinin kendisinde (low_rr) RR elemenin nedeni, dilim butun satirlar.
-    in_slice = or_(t.best_stage == "low_rr", t.rr >= MIN_RR)
+    # CASE: NULL karsilastirmasi (`NOT NULL`) satiri sessizce dusurmesin.
+    in_slice = and_(or_(t.best_stage == "low_rr", t.rr >= MIN_RR), case((_ns_taken_cond(), 0), else_=1) == 1)
 
     def _n(cond):
         return func.sum(case((cond, 1), else_=0))

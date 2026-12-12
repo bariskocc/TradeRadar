@@ -303,6 +303,8 @@ CAND_DECIDED = {
     ("bpr_entry", "4h"): "29.10 RED: ters (BPR girişli setup karar bandında daha iyi)",
     ("no_zone", "4h"): "28.10 RED (kullanıcı onayı): karar bandında bölgesiz setup tersine daha iyi — TP önce mi %63 / %51 "
                        "(56 / 55), iki yarıda aynı yön; ceza da bölge şartı da yok",
+    ("liq_near", "1d"): "12.12 RED (kullanıcı): geniş 1D verisinde yakınlık ile sonuç arasında tutarlı ilişki yok — 0.1–0.5 ATR %53, "
+                        "0.5–1 %38, > 1 ATR %51 TP önce; 11.11+ dar banttaki 7 TP / 2 SL tesadüf",
 }
 
 

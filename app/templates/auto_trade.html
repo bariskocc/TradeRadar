@@ -1,0 +1,253 @@
+{% extends "base.html" %}
+
+{% block title %}TradeRadar - Auto Trade{% endblock %}
+
+{# 09.12 (kullanici): BingX otomatik islem -- uzlastirma app/auto_trader.py, istemci app/bingx_trade.py (TODO 5q).
+   Ayarlar .env'den okunur (sayfadan degismez); sayfa yalniz durdur / devam ve baglanti testi yapar. #}
+{% macro usd(v) %}{% if v is none %}—{% else %}{{ '%s$%.2f'|format('-' if v < 0 else '', v|abs) }}{% endif %}{% endmacro %}
+{% macro rfmt(v) %}{% if v is none %}—{% else %}{{ '%+.2f'|format(v) }}R{% endif %}{% endmacro %}
+{% macro rsum(t) %}{% if t[1] %}<span class="{{ rcls(t[0]) }}">{{ '%+.2f'|format(t[0]) }}R</span> <span class="text-gray-500">({{ t[1] }})</span>{% else %}—{% endif %}{% endmacro %}
+{% set REASONS = {'low_score': 'Score below min', 'max_positions': 'Max trades open', 'no_margin': 'Margin cap',
+    'symbol_busy': 'Symbol already traded', 'outranked': 'Replaced by higher score', 'same_setup': 'Same structure already ordered', 'symbol_missing': 'Not on BingX',
+    'min_size': 'Below min order size', 'replace': 'Re-placing', 'bad_levels': 'Bad levels', 'no_order': 'No order yet',
+    'signal_deleted': 'Engine deleted signal', 'engine_closed_unfilled': 'Engine closed, not filled on BingX',
+    'levels_changed': 'Levels changed', 'exchange_cancelled': 'Cancelled on BingX', 'order': 'Order error',
+    'leverage': 'Leverage error', 'margin_type': 'Margin type error'} %}
+{% macro reason(k) %}{{ REASONS.get(k, k or '—') }}{% endmacro %}
+{% macro rcls(v) %}{% if v is not none and v > 0 %}text-green-400{% elif v is not none and v < 0 %}text-red-400{% else %}text-gray-300{% endif %}{% endmacro %}
+
+{% block body %}
+<div class="flex h-full">
+
+    {% include 'sidebar.html' %}
+
+    <main class="flex-1 overflow-auto">
+        <div class="p-3 md:p-6">
+            <div class="mb-5">
+                <h1 class="text-xl font-bold text-white">Auto Trade <span class="text-sm font-medium {% if st.demo %}text-accent-blue{% else %}text-red-400{% endif %}">{{ 'DEMO (VST)' if st.demo else 'LIVE' }}</span></h1>
+                <p class="text-sm text-gray-500 mt-0.5">Engine {{ st.tfs|upper }} signals placed on BingX as real orders. The exchange is the source of truth for fills and exits.</p>
+            </div>
+
+            {% if msg %}
+            <div class="mb-4 px-4 py-3 rounded-lg border text-sm {% if msg_ok %}border-green-400/40 text-green-400{% else %}border-red-400/40 text-red-400{% endif %}">{{ msg }}</div>
+            {% endif %}
+
+            <div class="flex gap-2 mb-4">
+                {% for key, lab in [('overview', 'Overview'), ('compare', 'Bot vs BingX')] %}
+                <a href="/auto-trade?view={{ key }}" class="px-4 py-2 rounded-lg text-sm font-medium transition
+                    {% if view == key %}bg-accent-blue text-white{% else %}bg-dark-800 text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">{{ lab }}</a>
+                {% endfor %}
+            </div>
+
+            <!-- Durum -->
+            <div class="bg-dark-800 rounded-xl border border-dark-600 p-4 mb-4">
+                <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+                    <div>
+                        <span class="text-gray-500">Status</span>
+                        {% if not st.configured %}<span class="ml-1 font-semibold text-yellow-400">No API key in .env</span>
+                        {% elif not st.flag %}<span class="ml-1 font-semibold text-gray-300">Off (AUTO_TRADE_ENABLED=0)</span>
+                        {% elif st.paused %}<span class="ml-1 font-semibold text-red-400">Paused</span>{% if st.pause_reason %} <span class="text-gray-500">— {{ st.pause_reason }}</span>{% endif %}
+                        {% elif st.running %}<span class="ml-1 font-semibold text-green-400">Running</span>
+                        {% else %}<span class="ml-1 font-semibold text-yellow-400">Enabled, starts after restart</span>{% endif %}
+                    </div>
+                    <div><span class="text-gray-500">Last sync</span> <span class="text-white">{{ st.last_sync|fmt_date_tsi if st.last_sync else '—' }}</span></div>
+                    <div><span class="text-gray-500">Failed requests (15m)</span> <span class="{% if st.errors_15m %}text-red-400{% else %}text-white{% endif %}">{{ st.errors_15m }}</span> <span class="text-gray-500">/ stop at 5</span></div>
+                    <div><span class="text-gray-500">Requests</span> <span class="text-white">{{ st.requests }}</span></div>
+                    {% if st.exchange_balance %}<div><span class="text-gray-500">Exchange balance</span> <span class="text-white">{{ st.exchange_balance.balance if st.exchange_balance.balance is defined else st.exchange_balance }}</span></div>{% endif %}
+                </div>
+                {% if st.last_error %}<p class="mt-2 text-xs text-red-400 break-all">Last error: {{ st.last_error }}</p>{% endif %}
+                <div class="mt-3 flex flex-wrap gap-2">
+                    <form method="POST" action="/auto-trade/test"><button class="px-3 py-1.5 rounded-lg text-sm font-medium bg-accent-blue text-white">Test connection</button></form>
+                    {% if st.enabled %}
+                        {% if st.paused %}
+                        <form method="POST" action="/auto-trade/resume"><button class="px-3 py-1.5 rounded-lg text-sm font-medium bg-dark-700 text-white hover:bg-dark-600">Resume</button></form>
+                        {% else %}
+                        <form method="POST" action="/auto-trade/pause" onsubmit="return confirm('Pause auto trading? Open positions keep their SL/TP on the exchange.')"><button class="px-3 py-1.5 rounded-lg text-sm font-medium bg-dark-700 text-red-400 hover:bg-dark-600">Pause</button></form>
+                        {% endif %}
+                    {% endif %}
+                </div>
+            </div>
+
+            {% if view == 'overview' %}
+            <!-- Hesap -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">Virtual balance</p>
+                    <p class="text-xl font-bold text-white mt-1">{{ usd(st.balance) }}</p>
+                    <p class="text-xs text-gray-500 mt-1">start {{ usd(st.capital) }} · net <span class="{{ rcls(st.pnl_total) }}">{{ usd(st.pnl_total) }}</span></p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">Next trade risk</p>
+                    <p class="text-xl font-bold text-white mt-1">{{ usd(st.risk_next) }}</p>
+                    <p class="text-xs text-gray-500 mt-1">{{ '%.1f'|format(st.risk_pct) }}% of balance</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">Open trades / orders</p>
+                    <p class="text-xl font-bold text-white mt-1">{{ st.n_active }} <span class="text-sm text-gray-500">/ {{ st.max_positions }}</span></p>
+                    <p class="text-xs text-gray-500 mt-1">margin {{ usd(st.margin_used) }} / {{ usd(st.margin_cap) }} ({{ '%.0f'|format(st.max_margin_pct) }}%)</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">Closed trades</p>
+                    <p class="text-xl font-bold text-white mt-1">{{ st.n_closed }} <span class="text-sm"><span class="text-green-400">{{ st.wins }}W</span> <span class="text-red-400">{{ st.losses }}L</span></span></p>
+                    <p class="text-xs text-gray-500 mt-1">exchange <span class="{{ rcls(st.r_exchange) }}">{{ rfmt(st.r_exchange) }}</span> · engine <span class="{{ rcls(st.r_engine) }}">{{ rfmt(st.r_engine) }}</span></p>
+                </div>
+            </div>
+
+            <!-- Islemler -->
+            <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-x-auto">
+                <table class="w-full">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                            <th class="px-3 py-2 text-left font-semibold">SYMBOL</th>
+                            <th class="px-3 py-2 text-left font-semibold">SIGNAL</th>
+                            <th class="px-3 py-2 text-left font-semibold">STATUS</th>
+                            <th class="px-3 py-2 text-right font-semibold">ENTRY</th>
+                            <th class="px-3 py-2 text-right font-semibold">FILL</th>
+                            <th class="px-3 py-2 text-right font-semibold">SL</th>
+                            <th class="px-3 py-2 text-right font-semibold">TP</th>
+                            <th class="px-3 py-2 text-right font-semibold">QTY · LEV</th>
+                            <th class="px-3 py-2 text-right font-semibold">MARGIN</th>
+                            <th class="px-3 py-2 text-right font-semibold">RISK</th>
+                            <th class="px-3 py-2 text-right font-semibold">PNL</th>
+                            <th class="px-3 py-2 text-right font-semibold">R (EXCH / ENGINE)</th>
+                            <th class="px-3 py-2 text-left font-semibold">TIME</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for r in st.rows %}
+                        <tr>
+                            <td class="px-3 py-2 text-xs text-white whitespace-nowrap">{{ fmt_ui_symbol(r.symbol) }} <span class="{% if r.direction == 'LONG' %}text-green-400{% else %}text-red-400{% endif %}">{{ r.direction }}</span></td>
+                            <td class="px-3 py-2 text-xs text-gray-400">#{{ r.signal_id }} {{ r.timeframe|upper }}</td>
+                            <td class="px-3 py-2 text-xs whitespace-nowrap">
+                                {% if r.status == 'pending' %}<span class="text-yellow-400">Order resting</span>
+                                {% elif r.status == 'open' %}<span class="text-accent-blue">Open</span>{% if r.sl_moved_at %} <span class="text-gray-500">BE</span>{% endif %}
+                                {% elif r.status == 'closed' %}<span class="text-gray-300">Closed · {{ r.exit_reason or '' }}</span>
+                                {% elif r.status == 'cancelled' %}<span class="text-gray-500">Cancelled · {{ r.exit_reason or '' }}</span>
+                                {% elif r.status == 'skipped' %}<span class="text-gray-500">Not placed · {{ r.skip_reason or '' }}</span>
+                                {% else %}<span class="text-red-400">Error · {{ r.skip_reason or '' }}</span>{% endif %}
+                                {% if r.last_error %}<span class="text-red-400" title="{{ r.last_error }}"> ⚠</span>{% endif %}
+                            </td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ r.entry_price|fmt_price if r.entry_price is not none else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-white">{{ r.fill_price|fmt_price if r.fill_price is not none else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-red-400">{{ r.stop_loss|fmt_price if r.stop_loss is not none else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-green-400">{{ r.take_profit|fmt_price if r.take_profit is not none else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300 whitespace-nowrap">{% if r.qty %}{{ r.qty }} · {{ r.leverage }}x{% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ usd(r.margin) }}</td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ usd(r.risk_usd) }}</td>
+                            <td class="px-3 py-2 text-xs text-right {{ rcls(r.pnl_usd) }}">{% if r.pnl_usd is not none %}{{ usd(r.pnl_usd - (r.fees_usd or 0)) }}{% else %}—{% endif %}</td>
+                            <td class="px-3 py-2 text-xs text-right whitespace-nowrap"><span class="{{ rcls(r.r_exchange) }}">{{ rfmt(r.r_exchange) }}</span> <span class="text-gray-500">/</span> <span class="{{ rcls(r.engine_r) }}">{{ rfmt(r.engine_r) }}</span></td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ (r.closed_at or r.filled_at or r.created_at)|fmt_date_tsi }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="13" class="px-3 py-8 text-center text-sm text-gray-500">No orders yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <p class="mt-4 text-xs text-gray-500">Settings come from .env (AUTO_TRADE_*): start capital {{ usd(st.capital) }}, risk {{ '%.1f'|format(st.risk_pct) }}%, max {{ st.max_positions }} trades (open + resting), total margin ≤ {{ '%.0f'|format(st.max_margin_pct) }}% of balance, isolated margin, one trade per symbol.
+            Only signals with score ≥ {{ '%g'|format(st.min_score) }} go to BingX (the engine opens from its own threshold). Orders queue by score (then RR):
+            when full, a higher-score signal replaces the lowest-score <em>unfilled</em> order; open positions are never replaced.
+            "Not placed" rows (no margin / max trades / symbol busy / replaced) are retried every sync while the signal is waiting.</p>
+            {% else %}
+            {% set c = cmp %}
+            {% if not c.start %}
+            <div class="bg-dark-800 rounded-xl border border-dark-600 p-8 text-center text-sm text-gray-500">Auto trading has not placed anything yet — the comparison starts with the first order.</div>
+            {% else %}
+            <div class="flex flex-wrap items-center gap-2 mb-4 text-sm">
+                <span class="text-gray-500">Period</span>
+                {% for d, lab in [(0, 'Since start'), (7, '7 days'), (30, '30 days'), (90, '90 days')] %}
+                <a href="/auto-trade?view=compare&days={{ d }}" class="px-3 py-1.5 rounded-lg text-xs font-medium
+                    {% if days == d %}bg-accent-blue text-white{% else %}bg-dark-800 text-gray-400 hover:bg-dark-700 hover:text-white{% endif %}">{{ lab }}</a>
+                {% endfor %}
+                <span class="text-xs text-gray-500 ml-2">from {{ c.since|fmt_date_tsi }} TSİ · {{ st.tfs|upper }} signals</span>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">Engine signals</p>
+                    <p class="text-xl font-bold text-white mt-1">{{ c.n }}</p>
+                    <p class="text-xs text-gray-500 mt-1">sent to BingX {{ c.n_placed }} · not sent {{ c.n - c.n_placed }}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">Filled</p>
+                    <p class="text-xl font-bold text-white mt-1">{{ c.n_e_filled }} <span class="text-sm text-gray-500">engine</span> · {{ c.n_x_filled }} <span class="text-sm text-gray-500">BingX</span></p>
+                    <p class="text-xs text-gray-500 mt-1">both {{ c.n_both }} · engine only {{ c.n_engine_only }} · BingX only {{ c.n_exchange_only }}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">R — engine</p>
+                    <p class="text-lg font-bold mt-1">{{ rsum(c.r_engine_all) }}</p>
+                    <p class="text-xs text-gray-500 mt-1">on signals sent to BingX {{ rsum(c.r_engine_placed) }}</p>
+                </div>
+                <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
+                    <p class="text-xs text-gray-500">R — BingX (after fees)</p>
+                    <p class="text-lg font-bold mt-1">{{ rsum(c.r_exchange) }}</p>
+                    <p class="text-xs text-gray-500 mt-1">same trades: engine {{ rsum(c.r_both_engine) }} · BingX {{ rsum(c.r_both_exchange) }}</p>
+                </div>
+            </div>
+            {% if c.reasons %}
+            <div class="bg-dark-800 rounded-xl border border-dark-600 p-4 mb-4">
+                <p class="text-xs text-gray-500 mb-2">Why signals were not sent to BingX</p>
+                <div class="flex flex-wrap gap-2">
+                    {% for k, n in c.reasons %}<span class="px-2 py-1 rounded-lg bg-dark-700 text-xs text-gray-300">{{ reason(k) }} <span class="text-white font-semibold">{{ n }}</span></span>{% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-x-auto">
+                <table class="w-full">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-[10px] text-gray-500">
+                            <th class="px-3 py-2 text-left font-semibold">SIGNAL</th>
+                            <th class="px-3 py-2 text-right font-semibold">SCORE</th>
+                            <th class="px-3 py-2 text-left font-semibold">CREATED</th>
+                            <th class="px-3 py-2 text-left font-semibold">ENGINE</th>
+                            <th class="px-3 py-2 text-right font-semibold">ENGINE R</th>
+                            <th class="px-3 py-2 text-left font-semibold">BINGX</th>
+                            <th class="px-3 py-2 text-right font-semibold">BINGX R</th>
+                            <th class="px-3 py-2 text-left font-semibold">MATCH</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for x in c.rows %}
+                        <tr>
+                            <td class="px-3 py-2 text-xs text-white whitespace-nowrap">#{{ x.sid }} {{ fmt_ui_symbol(x.symbol) }} <span class="{% if x.direction == 'LONG' %}text-green-400{% else %}text-red-400{% endif %}">{{ x.direction }}</span></td>
+                            <td class="px-3 py-2 text-xs text-right text-gray-300">{{ '%g'|format(x.score) if x.score is not none else '—' }}</td>
+                            <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ x.created|fmt_date_tsi }}</td>
+                            <td class="px-3 py-2 text-xs whitespace-nowrap">
+                                {% if x.e_state == 'deleted' %}<span class="text-gray-500">Deleted before fill</span>
+                                {% elif x.e_state == 'closed' %}<span class="text-gray-300">{{ 'Filled · ' if x.e_filled else 'Not filled · ' }}{{ x.e_result or 'closed' }}</span>
+                                {% elif x.e_state == 'active' %}<span class="text-accent-blue">Active</span>
+                                {% else %}<span class="text-yellow-400">Waiting</span>{% endif %}
+                            </td>
+                            <td class="px-3 py-2 text-xs text-right {{ rcls(x.e_r) }}">{{ rfmt(x.e_r) }}</td>
+                            <td class="px-3 py-2 text-xs whitespace-nowrap">
+                                {% set r = x.ex %}
+                                {% if r is none %}<span class="text-gray-500">No order yet</span>
+                                {% elif r.status == 'pending' %}<span class="text-yellow-400">Order resting</span>
+                                {% elif r.status == 'open' %}<span class="text-accent-blue">Open @ {{ r.fill_price|fmt_price }}</span>
+                                {% elif r.status == 'closed' %}<span class="text-gray-300">Filled @ {{ r.fill_price|fmt_price }} · {{ r.exit_reason }}</span>
+                                {% elif r.status == 'cancelled' %}<span class="text-gray-500">Order cancelled · {{ reason(r.exit_reason) }}</span>
+                                {% elif r.status == 'skipped' %}<span class="text-gray-500">Not sent · {{ reason(r.skip_reason) }}</span>
+                                {% else %}<span class="text-red-400">Error · {{ reason(r.skip_reason) }}</span>{% endif %}
+                            </td>
+                            <td class="px-3 py-2 text-xs text-right {{ rcls(x.x_r) }}">{{ rfmt(x.x_r) }}</td>
+                            <td class="px-3 py-2 text-xs whitespace-nowrap">
+                                {% if x.match == 'both' %}<span class="text-green-400">Both traded</span>
+                                {% elif x.match == 'engine_only' %}<span class="text-yellow-400">Engine only</span>
+                                {% elif x.match == 'exchange_only' %}<span class="text-orange-400">BingX only</span>
+                                {% else %}<span class="text-gray-500">Neither filled</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="8" class="px-3 py-8 text-center text-sm text-gray-500">No signals in this period.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="mt-4 text-xs text-gray-500">Engine R = the engine's own result for every signal (fill on touch, no fees). BingX R = exchange fill and exit prices, fees deducted, on the virtual balance's risk.
+            "Engine only": the engine counted a fill but the BingX order did not fill or was never sent. "BingX only": the exchange filled but the engine did not.</p>
+            {% endif %}
+            {% endif %}
+        </div>
+    </main>
+</div>
+{% endblock %}
