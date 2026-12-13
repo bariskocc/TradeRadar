@@ -61,7 +61,7 @@ _GATES = [
     ("near_tp", "Fiyat TP'ye %80 yaklaştı", "Emir dolmadan fiyat giriş → TP yolunun %80'ini gördü (28.10; fiyat akışı farkı)"),
     ("past_sl", "Fiyat SL'yi geçti", "Emir dolmadan fiyat SL'nin ötesine geçti"),
     ("invalidated", "CRT %60 geçildi", "Fiyat CRT'nin %60'ını geçti (kural 10.09'da kapandı, eski kayıtlar)"),
-    ("missed_quality", "Retestte skor < 7", "Fiyat girişe döndüğünde skor eşiğin altına düşmüştü"),
+    ("missed_quality", "Retestte skor eşik altı (1D < 6)", "Fiyat girişe döndüğünde skor eşiğin altına düşmüştü"),
     ("stale", "Retest çok eski", "Giriş, emir açılmadan çok önce test edilmişti (bayat emir)"),
     ("week_gap", "CISD hafta kapanışından önce", "Seanslı sembolde CISD hafta sonundan önceydi, Pazartesi diriltilmedi"),
     ("cluster_limit", "Kripto küme limiti", "Aynı yönde çok sayıda kripto işlemi vardı"),
@@ -479,4 +479,126 @@ async def build_eliminated(db: AsyncSession, *, tf: str = "1d", market: str = "a
         "reference": await _signal_reference(db, tf, market, days),
         "gate_labels": GATE_LABELS, "days_choices": DAYS_CHOICES,
         "verdict_meta": VERDICT_META, "min_resolved": MIN_RESOLVED, "wr_band": WR_BAND, "p_max": P_MAX,
+    }
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 13.12 (kullanici): "Potansiyel sinyaller" sekmesi -- yalniz POTANSIYEL bildirilen 1D setuplar (potential_notices),
+# hangi kapi eledi, sonra TP mi SL mi. Satirlar + sonuclar Potential Signals sayfasinin AYNI hesabindan
+# (`potential_signals.build_potential_signals`: zincirin kendi takibi / bildirim seviyeleriyle mum oynatma); gizlenen
+# satirlar (No trade, korele ikinci islem, RR < 2 ya da > 5) burada da yok. Sinyale donen zincir elenmis degildir --
+# kapi tablosuna girmez, referans satiri olarak durur. Hukum ana sekmeyle ayni kural: TP once orani kapilari gecmis
+# Journal setuplarina (RR >= 2, ayni donem / piyasa) karsi; BE (%50 + BE / BE 0R) TP once / SL once sayilmaz.
+POT_NO_GATE = "none"
+POT_NO_GATE_LABEL = "Kapı yok (CRT / düşük kalite zinciri)"
+POT_RESULT_FILTERS = {   # ?result= -> potansiyel sonuc kumesi
+    "tpfirst": ("tp", "tp_nofill"), "tp": ("tp",), "tbe": ("tp_nofill",), "sl": ("sl",),
+    "be": ("be50", "be"), "open": ("filled", "open"), "expired": ("expired",),
+}
+
+
+# 13.12 (kullanici): "Bir kez silinmis" kapisi ilk silinme nedenine gore ikiye bolunur. Ilk silinmesi "TP yolunun %80'i"
+# olanlar fiyat zaten TP'ye kosmus setuplar -- TP'leri cogunlukla dolmadan, hukum "Tanim geregi" (near_tp gibi).
+POT_DEL_NTP = "deleted_before_ntp"
+POT_DEL_OTHER = "deleted_before_other"
+POT_SPLIT_LABELS = {
+    POT_DEL_NTP: "Bir kez silinmiş — ilk silinme: TP yolunun %80'i",
+    POT_DEL_OTHER: "Bir kez silinmiş — diğer nedenler",
+}
+_POT_RETURNED = ("tp", "be50", "be", "sl", "filled")   # potansiyelin girisi doldu (sonra ne olduysa)
+
+
+def _pot_gate_key(r: dict) -> str:
+    if r.get("gate") in (None, "", "—"):
+        return POT_NO_GATE
+    code = r.get("gate_code") or POT_NO_GATE
+    if code == "deleted_before":
+        return POT_DEL_NTP if r.get("first_delete") == "near_tp" else POT_DEL_OTHER
+    return code
+
+
+def _pot_return_note(g: list[dict]) -> dict:
+    """%80 iptalinden sonra fiyat girise dondu mu: potansiyelin girisi doldu (TP / BE / SL / acik) vs dolmadi."""
+    c = lambda *ks: sum(1 for r in g if r.get("result") in ks)  # noqa: E731
+    return {"back": c(*_POT_RETURNED), "back_tp": c("tp"), "back_be": c("be50", "be"), "back_sl": c("sl"),
+            "back_open": c("filled"), "noback": len(g) - c(*_POT_RETURNED), "noback_tp": c("tp_nofill"),
+            "noback_exp": c("expired"), "noback_open": c("open")}
+
+
+def _pot_r(r: dict) -> float:
+    """Dolum bazli R (watchlist._pot1d_r ile ayni): dolmadan TP 0, SL -1, digerleri zincirin R'si."""
+    res = r.get("result")
+    if res == "sl":
+        return -1.0
+    if res == "tp_nofill":
+        return 0.0
+    if r.get("result_r") is not None:
+        return float(r["result_r"])
+    rr = float(r.get("rr") or 0)
+    return {"tp": rr, "be50": 0.25 * rr}.get(res, 0.0)
+
+
+def _pot_agg(g: list[dict]) -> dict:
+    c = lambda *ks: sum(1 for r in g if r.get("result") in ks)  # noqa: E731
+    tp, tpn, be, sl = c("tp"), c("tp_nofill"), c("be50", "be"), c("sl")
+    op, exp = c("filled", "open"), c("expired")
+    filled = tp + be + sl
+    rsum = sum(_pot_r(r) for r in g if r.get("result") in ("tp", "be50", "be", "sl"))
+    w = tp + tpn
+    return {"n": len(g), "tp": tp, "tbe": tpn, "tpf": w, "be": be, "sl": sl, "open": op, "expired": exp,
+            "wr": round(w / (w + sl) * 100, 1) if w + sl else None,
+            "r": round(rsum, 1), "r_per": round(rsum / filled, 2) if filled else None, "filled": filled}
+
+
+async def build_potential_gates(db: AsyncSession, *, market: str = "all", days: int = 30, gate: str = "all",
+                                result: str = "all", store=None) -> dict:
+    from app import potential_signals as P
+    market = market if market in ("all", "crypto", "fx") else "all"
+    days = days if days in DAYS_CHOICES else 30
+    result = result if result in POT_RESULT_FILTERS else "all"
+    d = await P.build_potential_signals(db, tf="1d", date_from="", market=market, store=store, all_rows=True)
+    rows = d["rows"]
+    if days:
+        since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+        rows = [r for r in rows if r.get("_created") is not None and r["_created"] >= since]
+    signal = [r for r in rows if str(r.get("status") or "").startswith("signal")]
+    pot = [r for r in rows if not str(r.get("status") or "").startswith("signal")]
+
+    base_items = await _baseline(db, "1d", market, days, "")
+    bw, bl = _base_counts(base_items)
+    bwr = (bw / (bw + bl) * 100) if bw + bl else None
+    by_gate: dict[str, list] = {}
+    for r in pot:
+        by_gate.setdefault(_pot_gate_key(r), []).append(r)
+    labels = {POT_NO_GATE: POT_NO_GATE_LABEL}
+    gates = []
+    for code, g in by_gate.items():
+        a = _pot_agg(g)
+        label = POT_NO_GATE_LABEL if code == POT_NO_GATE else POT_SPLIT_LABELS.get(code) or (g[0].get("gate") or code)
+        labels[code] = label
+        vcode = "near_tp" if code == POT_DEL_NTP else code   # tanim geregi TP
+        v = verdict(a["tpf"], a["sl"], bw, bl, vcode)
+        if code in POT_SPLIT_LABELS:
+            for r in g:   # listede de ilk silinme nedeni gorunsun
+                r["gate"] = label + ("" if code == POT_DEL_NTP or not r.get("first_delete")
+                                     else f" ({GATE_LABELS.get(r['first_delete'], r['first_delete'])})")
+        gates.append({**a, "code": code, "label": label,
+                      "ret": _pot_return_note(g) if code == POT_DEL_NTP else None,
+                      "diff": round(a["wr"] - bwr, 1) if a["wr"] is not None and bwr is not None and vcode not in TP_BY_DEFINITION else None,
+                      "verdict": v, "verdict_label": VERDICT_META[v][0], "verdict_class": VERDICT_META[v][1]})
+    order = {"cut": 0, "unclear": 1, "protect": 2, "neutral": 3, "few": 4, "na": 5, "closed": 6}
+    gates.sort(key=lambda g: (order[g["verdict"]], -g["n"]))
+
+    gate = gate if gate in labels else "all"
+    lst = pot if gate == "all" else by_gate.get(gate, [])
+    if result != "all":
+        lst = [r for r in lst if r.get("result") in POT_RESULT_FILTERS[result]]
+    return {
+        "market": market, "days": days, "gate": gate, "result": result,
+        "gates": gates, "cut": [g for g in gates if g["verdict"] == "cut"],
+        "totals": _pot_agg(pot), "signal": _pot_agg(signal),
+        "baseline": {"w": bw, "l": bl, "res": bw + bl, "wr": round(bwr, 1) if bwr is not None else None},
+        "rows": lst, "rows_open": gate != "all" or result != "all", "gate_labels": labels,
+        "days_choices": DAYS_CHOICES, "verdict_meta": VERDICT_META, "min_resolved": MIN_RESOLVED,
+        "wr_band": WR_BAND, "p_max": P_MAX, "error": d.get("error"),
     }

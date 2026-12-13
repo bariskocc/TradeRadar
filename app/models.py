@@ -532,8 +532,9 @@ class ExchangeOrder(Base):
     exit_reason = Column(String, nullable=True)             # tp / sl / be / week_close / engine_close / manual ...
     closed_at = Column(DateTime, nullable=True)
     pnl_usd = Column(Float, nullable=True)                  # brut (fiyat farki x miktar)
-    fees_usd = Column(Float, nullable=True)
-    r_exchange = Column(Float, nullable=True)               # (pnl - fees) / risk_usd
+    fees_usd = Column(Float, nullable=True)                 # giris + cikis komisyonu (pozitif)
+    funding_usd = Column(Float, nullable=True)              # 13.12: funding toplami, isaretli (+ alindi / - odendi)
+    r_exchange = Column(Float, nullable=True)               # (pnl - fees + funding) / risk_usd
     engine_r = Column(Float, nullable=True)                 # ayni sinyalin motor R'si (kapaninca)
     last_error = Column(String, nullable=True)
 

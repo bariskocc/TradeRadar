@@ -37,17 +37,21 @@ _CRYPTO: list[str] = [
     "XLM-USDT", "APT-USDT", "ARB-USDT", "OP-USDT", "SUI-USDT",
     "NEAR-USDT", "SEI-USDT", "TIA-USDT", "ETC-USDT",
     "KAS-USDT", "HBAR-USDT", "ICP-USDT",
+    "STRK-USDT", "STX-USDT", "CFX-USDT",   # 13.12 (kullanici): BingX hacim ilk 45'i
     # ── DeFi / RWA / altyapi ──
     "LINK-USDT", "UNI-USDT", "AAVE-USDT", "ENA-USDT", "ONDO-USDT",
     "PENDLE-USDT", "LDO-USDT", "CRV-USDT", "INJ-USDT",
-    "RUNE-USDT", "FIL-USDT", "POL-USDT", "JUP-USDT",
-    "DYDX-USDT",
+    "RUNE-USDT", "FIL-USDT", "JUP-USDT",
+    "DYDX-USDT", "JTO-USDT",   # 13.12: JTO eklendi
+    # 13.12 (kullanici): POL cikacak -- BingX hacmi 551 kontratta 424. (~0.1M $/gun). Acik 1D sinyali (#388), demo emri ve
+    # dolmus potansiyel zinciri kapaninca sil (listeden cikan sembolun veri akisi kesilir, acik kayitlar askida kalir).
+    "POL-USDT",
     # ── AI ──
     "TAO-USDT", "FET-USDT", "RENDER-USDT", "WLD-USDT",
     # ── Gizlilik ──
     "ZEC-USDT", "XMR-USDT",
     # ── Meme ──
-    "1000PEPE-USDT",
+    "1000PEPE-USDT", "FLOKI-USDT", "WIF-USDT", "1000BONK-USDT",   # 13.12: FLOKI / WIF / 1000BONK eklendi
 ]
 
 # 1D-1H CRT: kripto BTC + ETH; 11.11'den beri (kullanici karari: 1D'de sinyal cok az) 4H'in altcoinleri de

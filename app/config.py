@@ -102,6 +102,9 @@ AUTO_TRADE_CAPITAL = float(os.getenv("AUTO_TRADE_CAPITAL", "30"))         # sana
 AUTO_TRADE_RISK_PCT = float(os.getenv("AUTO_TRADE_RISK_PCT", "3"))        # islem basina risk, GUNCEL sanal bakiyeden
 AUTO_TRADE_MAX_POSITIONS = int(os.getenv("AUTO_TRADE_MAX_POSITIONS", "5"))  # acik pozisyon + bekleyen emir toplami
 AUTO_TRADE_MAX_MARGIN_PCT = float(os.getenv("AUTO_TRADE_MAX_MARGIN_PCT", "50"))  # toplam marj <= bakiyenin %50'si
-# BingX'e yalniz bu skor ve ustu (09.12, kullanici): motor sinyali 6'dan acar ("test tarafi"), borsaya 7+ gider.
-AUTO_TRADE_MIN_SCORE = float(os.getenv("AUTO_TRADE_MIN_SCORE", "7"))
+# Skor esigi (13.12, kullanici: "motor ile arasinda hicbir fark olmasin"): bos = MOTORUN esigi (scanner._min_score_for,
+# 1D 6) -- motorun actigi her sinyal borsaya gider. 09.12-13.12 arasi 7'ydi (motor 6'dan aciyordu). .env'de sayi
+# verilirse o kullanilir (ayrisma bilerek istenmisse).
+_ms = os.getenv("AUTO_TRADE_MIN_SCORE", "").strip()
+AUTO_TRADE_MIN_SCORE = float(_ms) if _ms else None
 AUTO_TRADE_SYNC_SEC = int(os.getenv("AUTO_TRADE_SYNC_SEC", "30"))         # uzlastirma dongusu araligi

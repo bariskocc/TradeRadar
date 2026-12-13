@@ -1,0 +1,218 @@
+{% extends "base.html" %}
+
+{% block title %}TradeRadar - Elenen Setuplar · Potansiyel{% endblock %}
+
+{% macro pct(v) %}{% if v is none %}—{% else %}%{{ '%.0f'|format(v) }}{% endif %}{% endmacro %}
+{% macro rper(v) %}{% if v is none %}—{% else %}<span class="{% if v > 0 %}text-green-400{% elif v < 0 %}text-red-400{% else %}text-gray-400{% endif %}">{{ '%+.2f'|format(v) }}R</span>{% endif %}{% endmacro %}
+
+{# 13.12 (kullanici): yalniz potansiyel bildirilen setuplar -- hangi kapi eledi, kazanc kesen var mi. Veri app/eliminated.py
+   build_potential_gates (Potential Signals sayfasinin ayni satirlari). Tailwind: VERDICT_META / COLOR siniflari acik yazili:
+   bg-accent-green/15 text-accent-green bg-accent-red/15 text-accent-red bg-accent-yellow/15 text-accent-yellow
+   bg-dark-600 text-gray-300 text-gray-400 text-gray-500 bg-accent-blue/15 text-accent-blue text-accent-yellow #}
+{% set COLOR = {
+    'green': 'bg-accent-green/15 text-accent-green',
+    'red': 'bg-accent-red/15 text-accent-red',
+    'yellow': 'bg-accent-yellow/15 text-accent-yellow',
+    'blue': 'bg-accent-blue/15 text-accent-blue',
+    'gray': 'bg-dark-600 text-gray-300',
+} %}
+{% block body %}
+<div class="flex h-full">
+
+    {% include 'sidebar.html' %}
+
+    <main class="flex-1 overflow-auto">
+        <div class="p-3 md:p-6">
+            <div class="mb-5">
+                <h1 class="text-xl font-bold text-white">Elenen Setuplar</h1>
+                <p class="text-sm text-gray-500 mt-0.5">Potansiyel bildirilen 1D setuplar: motor neden almadı, fiyat sonra TP'ye mi SL'ye mi gitti</p>
+            </div>
+
+            {% include '_eliminated_tabs.html' %}
+
+            <div class="mb-5 p-4 rounded-xl border border-accent-blue/30 bg-accent-blue/5 text-[13px] text-gray-300 leading-relaxed">
+                <p class="font-semibold text-white mb-1">Nasıl okunur?</p>
+                <p>Satırlar Potential Signals sayfasının aynısı (bildirimdeki seviyelerle sonuç). Her satır motorun setupu almamasına neden olan kapı.
+                    <span class="text-green-400 font-semibold">TP önce</span> = dolup TP + dolmadan TP, <span class="text-red-400 font-semibold">SL önce</span> = SL;
+                    BE (%50 + BE / BE 0R) ikisine de sayılmaz. Sinyale dönen zincir elenmiş değil, tabloya girmez (altta referans).</p>
+                <p class="mt-1">Kazanma oranı <span class="text-white font-semibold">kapıları geçen setuplarla</span> kıyaslanır (Journal, RR ≥ 2, aynı dönem):
+                    şu an {{ pct(baseline.wr) }} ({{ baseline.w }} TP önce / {{ baseline.l }} SL önce).</p>
+                <p class="mt-1 text-gray-500 text-[12px]">Hüküm: en az {{ '%.0f'|format(wr_band) }} puan daha çok kazanıyor (p &lt; {{ p_max }}) → <span class="text-accent-red">Kazanç kesiyor</span> ·
+                    daha az → <span class="text-accent-green">Koruyor</span> · fark {{ '%.0f'|format(wr_band) }} puandan az → Ayırmıyor ·
+                    şansla ayrılamıyor → <span class="text-accent-yellow">Belirsiz</span> · iki taraftan biri {{ min_resolved }} çözülmüşten az → Az veri.
+                    Dolumlu R ikinci sırada (gri): dolmadan TP 0, SL −1R.</p>
+            </div>
+
+            <form method="GET" action="/eliminated" class="mb-5 p-4 bg-dark-800 rounded-xl border border-dark-600">
+                <input type="hidden" name="view" value="potential">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">PİYASA</label>
+                        <select name="market" class="w-28 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for key, label in [('all', 'Hepsi'), ('crypto', 'Kripto'), ('fx', 'FX')] %}
+                            <option value="{{ key }}" {% if market == key %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1" title="Bildirim zamanina gore">DÖNEM</label>
+                        <select name="days" class="w-32 px-3 py-2 bg-dark-700 border border-dark-600 rounded-lg text-sm text-white">
+                            {% for d in days_choices %}
+                            <option value="{{ d }}" {% if days == d %}selected{% endif %}>{% if d %}Son {{ d }} gün{% else %}Tüm zamanlar{% endif %}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <button type="submit" class="px-5 py-2 bg-accent-blue hover:bg-blue-600 text-white text-sm font-medium rounded-lg transition">Filtrele</button>
+                    <a href="/eliminated?view=potential" class="px-5 py-2 bg-dark-700 hover:bg-dark-600 text-gray-300 text-sm rounded-lg transition">Sıfırla</a>
+                </div>
+            </form>
+
+            {% if error %}<p class="mb-4 text-sm text-accent-red">Okunamadı: {{ error }}</p>{% endif %}
+
+            <!-- Ozet -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
+                <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
+                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Elenen potansiyel</p>
+                    <p class="text-2xl font-bold text-white mt-1">{{ totals.n }}</p>
+                    <p class="text-[11px] text-gray-500 mt-1">{{ totals.open }} açık · {{ totals.expired }} süresi doldu</p>
+                </div>
+                <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
+                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">TP önce / SL önce</p>
+                    <p class="text-2xl font-bold mt-1"><span class="text-green-400">{{ totals.tpf }}</span> <span class="text-gray-600">/</span> <span class="text-red-400">{{ totals.sl }}</span></p>
+                    <p class="text-[11px] text-gray-500 mt-1">kazanma {{ pct(totals.wr) }} · {{ totals.tbe }} dolmadan TP · {{ totals.be }} BE</p>
+                </div>
+                <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
+                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Kazanç kesen kapı</p>
+                    <p class="text-2xl font-bold mt-1 {% if cut %}text-accent-red{% else %}text-white{% endif %}">{{ cut|length }}</p>
+                    <p class="text-[11px] text-gray-500 mt-1">{% if cut %}{{ cut|map(attribute='label')|join(', ') }}{% else %}şu an yok{% endif %} · kıyas {{ pct(baseline.wr) }}</p>
+                </div>
+                <div class="p-4 bg-dark-800 rounded-xl border border-dark-600">
+                    <p class="text-[11px] text-gray-500 uppercase tracking-wider">Sinyale dönen zincir (referans)</p>
+                    <p class="text-2xl font-bold text-white mt-1">{{ signal.n }}</p>
+                    <p class="text-[11px] text-gray-500 mt-1">{{ signal.tpf }} TP önce · {{ signal.sl }} SL · kazanma {{ pct(signal.wr) }} · dolumlu {{ rper(signal.r_per) }}</p>
+                </div>
+            </div>
+
+            <!-- Kapi tablosu -->
+            <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden mb-5">
+                <div class="px-4 py-3 border-b border-dark-600">
+                    <h3 class="text-xs font-semibold text-gray-500 uppercase tracking-wider">Hangi kapı eledi — fiyat sonra ne yaptı</h3>
+                    <p class="text-[11px] text-gray-500 mt-1">Kapı adına tıklayınca o kapının potansiyelleri listelenir. FARK = kazanma − kapıları geçenlerinki ({{ pct(baseline.wr) }}).</p>
+                </div>
+                <div class="overflow-x-auto">
+                <table class="w-full min-w-[1000px]">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-xs text-gray-500">
+                            <th class="px-3 py-2 text-left font-semibold whitespace-nowrap">KAPI</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">ELENEN</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">TP (DOLUP)</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">TP (DOLMADAN)</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">BE</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">SL</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Dolmus + dolmamis acik">AÇIK</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="TP once / (TP once + SL)">KAZANMA</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap">FARK</th>
+                            <th class="px-3 py-2 text-right font-semibold whitespace-nowrap" title="Dolan islem basina: dolmadan TP sayilmaz">DOLUMLU R</th>
+                            <th class="px-3 py-2 text-left font-semibold whitespace-nowrap">HÜKÜM</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for g in gates %}
+                        <tr class="border-t border-dark-700 hover:bg-dark-700/50 {% if g.verdict == 'cut' %}bg-accent-red/10{% endif %} {% if gate == g.code %}bg-accent-blue/10{% endif %}">
+                            <td class="px-3 py-2 text-sm whitespace-nowrap"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}#rows" class="text-white hover:text-accent-blue">{{ g.label }}</a>{% if g.ret %}
+                                <div class="text-[11px] text-gray-500 mt-0.5 whitespace-normal">%80 iptalinden sonra girişe dönen <span class="text-white font-semibold">{{ g.ret.back }}</span> (TP {{ g.ret.back_tp }} · BE {{ g.ret.back_be }} · SL {{ g.ret.back_sl }} · açık {{ g.ret.back_open }}) · dönmeyen <span class="text-white font-semibold">{{ g.ret.noback }}</span> (TP dolmadan {{ g.ret.noback_tp }} · süre doldu {{ g.ret.noback_exp }} · açık {{ g.ret.noback_open }})</div>{% endif %}</td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-300">{{ g.n }}</td>
+                            <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=tp#rows" class="{% if g.tp %}text-green-400 font-semibold{% else %}text-gray-600{% endif %} hover:underline">{{ g.tp }}</a></td>
+                            <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=tbe#rows" class="{% if g.tbe %}text-green-400{% else %}text-gray-600{% endif %} hover:underline">{{ g.tbe }}</a></td>
+                            <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=be#rows" class="{% if g.be %}text-gray-300{% else %}text-gray-600{% endif %} hover:underline">{{ g.be }}</a></td>
+                            <td class="px-3 py-2 text-right text-sm"><a href="/eliminated?{{ base_qs }}&gate={{ g.code }}&result=sl#rows" class="{% if g.sl %}text-red-400 font-semibold{% else %}text-gray-600{% endif %} hover:underline">{{ g.sl }}</a></td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-400">{{ g.open }}</td>
+                            <td class="px-3 py-2 text-right text-sm font-semibold text-white">{{ pct(g.wr) }}</td>
+                            <td class="px-3 py-2 text-right text-sm font-semibold whitespace-nowrap">{% if g.diff is none %}<span class="text-gray-600">—</span>{% else %}<span class="{% if g.diff > 0 %}text-red-400{% elif g.diff < 0 %}text-green-400{% else %}text-gray-400{% endif %}">{{ '%+.0f'|format(g.diff) }} puan</span>{% endif %}</td>
+                            <td class="px-3 py-2 text-right text-xs text-gray-500">{{ rper(g.r_per) }}</td>
+                            <td class="px-3 py-2 text-sm font-semibold whitespace-nowrap {{ g.verdict_class }}" title="{{ verdict_meta[g.verdict][2] }}">{{ g.verdict_label }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="11" class="px-3 py-8 text-center text-sm text-gray-600">Bu dönemde elenen potansiyel yok</td></tr>
+                        {% endfor %}
+                        {% if gates %}
+                        <tr class="border-t-2 border-dark-600 bg-dark-700/40 font-semibold">
+                            <td class="px-3 py-2 text-sm text-white">TOPLAM</td>
+                            <td class="px-3 py-2 text-right text-sm text-white">{{ totals.n }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-green-400">{{ totals.tp }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-green-400">{{ totals.tbe }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-300">{{ totals.be }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-red-400">{{ totals.sl }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-gray-400">{{ totals.open }}</td>
+                            <td class="px-3 py-2 text-right text-sm text-white">{{ pct(totals.wr) }}</td>
+                            <td></td>
+                            <td class="px-3 py-2 text-right text-xs">{{ rper(totals.r_per) }}</td>
+                            <td></td>
+                        </tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+                </div>
+            </div>
+
+            <!-- Liste: varsayilan kapali, kapi/sonuc linkiyle acik -->
+            <details id="rows" class="bg-dark-800 rounded-xl border border-dark-600 overflow-hidden" {% if rows_open %}open{% endif %}>
+                <summary class="px-4 py-3 border-b border-dark-600 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none hover:bg-dark-700/40">
+                    <h3 class="text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                        Potansiyel listesi{% if gate != 'all' %} · {{ gate_labels[gate] }}{% endif %}{% if result != 'all' %} · {{ {'tpfirst': 'TP önce', 'tp': 'TP (dolup)', 'tbe': 'TP (dolmadan)', 'sl': 'SL', 'be': 'BE', 'open': 'Açık', 'expired': 'Süresi doldu'}[result] }}{% endif %}
+                    </h3>
+                    <span class="text-xs text-gray-500">{{ rows|length }} satır
+                        {% if gate != 'all' or result != 'all' %}· <a href="/eliminated?{{ base_qs }}#rows" class="text-accent-blue hover:underline">hepsini göster</a>{% endif %}
+                        {% if not rows_open %}· açmak için tıkla{% endif %}
+                    </span>
+                </summary>
+                <div class="overflow-x-auto">
+                <table class="w-full min-w-[1000px]">
+                    <thead>
+                        <tr class="border-b border-dark-600 text-xs text-gray-500">
+                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">SEMBOL</th>
+                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap" title="C1 mumunun açılışı (TSİ); ipucunda C2">SETUP</th>
+                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">BİLDİRİM</th>
+                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">YÖN</th>
+                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">KAPI</th>
+                            <th class="px-2 py-2 text-center font-semibold whitespace-nowrap">SKOR</th>
+                            <th class="px-2 py-2 text-center font-semibold whitespace-nowrap">1D BIAS</th>
+                            <th class="px-2 py-2 text-right font-semibold whitespace-nowrap">GİRİŞ / SL / TP</th>
+                            <th class="px-2 py-2 text-center font-semibold whitespace-nowrap">RR</th>
+                            <th class="px-2 py-2 text-left font-semibold whitespace-nowrap">SONUÇ</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dark-700">
+                        {% for r in rows %}
+                        <tr class="hover:bg-dark-700/50">
+                            <td class="px-2 py-2 text-sm font-medium text-white whitespace-nowrap">{{ fmt_ui_symbol(r.symbol) }}</td>
+                            <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap" title="C2 {{ r.c2 }}">{{ r.c1 }}</td>
+                            <td class="px-2 py-2 text-xs text-gray-400 whitespace-nowrap">{{ r.notified }}</td>
+                            <td class="px-2 py-2 whitespace-nowrap">
+                                <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold {% if r.direction == 'LONG' %}bg-green-500/15 text-green-400{% else %}bg-red-500/15 text-red-400{% endif %}">{{ r.direction }}</span>
+                            </td>
+                            <td class="px-2 py-2 text-xs text-white whitespace-nowrap">{{ r.gate if r.gate and r.gate != '—' else gate_labels['none'] }}</td>
+                            <td class="px-2 py-2 text-center text-xs text-gray-300">{% if r.score is not none %}{{ r.score }}{% else %}—{% endif %}</td>
+                            <td class="px-2 py-2 text-center text-[10px] whitespace-nowrap {% if r.bias == 'BULLISH' %}text-green-400{% elif r.bias == 'BEARISH' %}text-red-400{% else %}text-gray-500{% endif %}">{{ r.bias or '—' }}</td>
+                            <td class="px-2 py-2 text-right text-xs font-mono text-gray-300 whitespace-nowrap">
+                                {% if r.entry is not none %}{{ r.entry|fmt_price }} / <span class="text-red-400/80">{{ r.sl|fmt_price }}</span> / <span class="text-green-400/80">{{ r.tp|fmt_price }}</span>{% else %}—{% endif %}
+                            </td>
+                            <td class="px-2 py-2 text-center text-xs text-gray-300">{% if r.rr is not none %}{{ '%.2f'|format(r.rr) }}{% else %}—{% endif %}</td>
+                            <td class="px-2 py-2 whitespace-nowrap"><span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold {{ COLOR[r.result_color] }}">{{ r.result_label }}{% if r.result_r is not none and r.result in ('tp', 'tp_nofill', 'be50', 'sl') %} {{ '%+.2f'|format(r.result_r) }}R{% endif %}</span></td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="10" class="px-3 py-8 text-center text-sm text-gray-600">Bu filtrelere uyan potansiyel yok</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+            </details>
+
+            <p class="mt-4 text-[11px] text-gray-500 leading-relaxed">
+                Kaynak: Potential Signals (tablo potential_notices) — gizlenen satırlar (No trade, korele ikinci işlem, RR 2'nin altı / 5'in üstü) burada da yok.
+                Dönem bildirim zamanına göre; kıyas kümesi (kapıları geçen Journal setupları) C2 zamanına göre.
+            </p>
+        </div>
+    </main>
+</div>
+{% endblock %}

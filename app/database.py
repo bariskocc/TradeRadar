@@ -83,6 +83,9 @@ _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("result_r", "ALTER TABLE potential_notices ADD COLUMN result_r FLOAT"),
         ("tracked_to", "ALTER TABLE potential_notices ADD COLUMN tracked_to DATETIME"),
     ],
+    "exchange_orders": [
+        ("funding_usd", "ALTER TABLE exchange_orders ADD COLUMN funding_usd FLOAT"),
+    ],
 }
 
 

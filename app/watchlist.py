@@ -301,8 +301,7 @@ async def _p_d1_c2open_revive(db: AsyncSession) -> Progress:
         select(t).where(t.c.strategy == "1d", t.c.first_seen >= D1_V2_SINCE,
                         or_(t.c.best_stage.in_(("missed_quality", "waiting", "week_close")), t.c.outcome == "signal"))
     )).mappings().all()
-    majors = ("BTCUSDT.P", "ETHUSDT.P")
-    grp, base, fill = [], [], []
+    grp, base, fill, rec = [], [], [], []
     for r in rows:
         if not levels_final(r) or r["outcome"] not in ("win", "loss", "tp_before_entry"):
             continue
@@ -313,7 +312,8 @@ async def _p_d1_c2open_revive(db: AsyncSession) -> Progress:
         parts, _f = analysis_parts(r)
         rr = (parts or {}).get("rr") if isinstance(parts, dict) else None
         rr = rr if rr is not None else r["rr"]
-        thr = 6 if (r["symbol"] in majors or (r["market_type"] or "") != "crypto") else 7
+        # 13.12: altcoin esigi 03.12'den beri 6 (tek standart) -- sayac 7'de kalmisti, altcoinin kapanis skoru 6'yi saymiyordu
+        thr = 6
         # Journal'in dokunusu seviyeler dondukten sonrasini gorur; bos ise dokunus donmadan ONCE oldu (motorun kapisi
         # gordu) -> sinir donma ani (C2 kapanisinda donan satirda birkac sn tolerans).
         pt = r["purge_time"]
@@ -322,11 +322,17 @@ async def _p_d1_c2open_revive(db: AsyncSession) -> Progress:
                 or touched is None or pt is None or touched >= pt + timedelta(days=1)):
             continue
         grp.append(tp)
+        # 13.12 (kullanici): dusuk skorun nedeni C2 acikken zayif geri donus cezasi (-4) mu? Donma anindaki kirilimdan.
+        pal = r["parts_at_levels"]
+        pal = json.loads(pal) if isinstance(pal, str) else (pal or {})
+        if (pal.get("reclaim") or 0) < 0:
+            rec.append(tp)
         if r["outcome"] in ("win", "loss"):
             fill.append(float(rr) if r["outcome"] == "win" else -1.0)
     pct = lambda xs: f"%{100 * sum(xs) / len(xs):.0f}" if xs else "—"   # noqa: E731
     note = (f"C2 açıkken düşük skorla değip kapanışta eşiği geçen: {sum(grp)} TP önce / {len(grp) - sum(grp)} SL önce "
-            f"({pct(grp)}) · kapıyı geçmiş 1D taban {pct(base)} (n {len(base)}) · dolum bazlı "
+            f"({pct(grp)}) · bunların girişte −4 dönüş cezası alanı {sum(rec)} TP / {len(rec) - sum(rec)} SL ({pct(rec)}) · "
+            f"kapıyı geçmiş 1D taban {pct(base)} (n {len(base)}) · dolum bazlı "
             + (f"{sum(1 for x in fill if x > 0)} TP / {sum(1 for x in fill if x < 0)} SL, R/işlem {sum(fill) / len(fill):+.2f}"
                if fill else "—"))
     return Progress(bars=[Bar("çözülmüş setup (TP önce mi SL önce mi)", len(grp), 20)], note=note)
@@ -3981,8 +3987,9 @@ ITEMS: list[WatchItem] = [
         key="runaway_fvg", status="open", started="03.12", onem=0,
         title="1D kaçan setupa geride kalan FVG'den giriş — tuttu mu?",
         trigger="30 FVG girişli (entry_model = fvg) kapanan 1D işlem: R/işlem ≤ 0 → kapatma önerisi (RUNAWAY_FVG_TFS boş küme); "
-                "> 0 ve 1D toplamı bozulmadıysa kalır; arada ise 60'a uzar",
-        measure="/izleme sayacı · signals.entry_model = 'fvg' (Journal motorun kendi girişini izler)",
+                "> 0 ve 1D toplamı bozulmadıysa kalır; arada ise 60'a uzar. Tetikte aynı işlemlerde mumdan tek seferlik iki kol "
+                "(13.12, kullanıcı): FVG'nin %50'sinden giriş · daha önce dokunulmuş (taze olmayan) giriş seviyesini atlamak",
+        measure="/izleme sayacı · signals.entry_model = 'fvg' (Journal motorun kendi girişini izler) · 13.12'den beri SL bacakta",
         md="Kaçan setupa geride kalan FVG'den giriş — SL serbest, hedef daha çok işlem (03.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
         progress_fn=_p_runaway_fvg,
     ),

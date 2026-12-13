@@ -121,8 +121,58 @@ def norm_markets(market) -> list[str]:
     return [k for k, _ in MARKET_FILTERS if k in keep]
 DIRECTION_FILTERS = (("all", "All"), ("long", "LONG"), ("short", "SHORT"))
 # 11.11 (kullanici): filtrede TP ve Open ayrilmaz -- "TP" = TP + TP (no fill), "Open" = dolmus acik + dolmamis acik.
-RESULT_FILTERS = (("all", "All"), ("tp", "TP"), ("be50", "50% + BE"), ("be", "BE 0R"), ("sl", "SL"), ("open", "Open"), ("expired", "Expired"),
-                  ("no_trade", "No trade"))
+# 13.12 (kullanici): "No trade" satirlari sayfada yok -> filtre secenegi de kalkti.
+RESULT_FILTERS = (("all", "All"), ("tp", "TP"), ("be50", "50% + BE"), ("be", "BE 0R"), ("sl", "SL"), ("open", "Open"), ("expired", "Expired"))
+_TRADE_RESULTS = frozenset({"tp", "sl", "be", "be50", "filled"})   # dolmus islem (korele kurali bunlara bakar)
+
+
+def _naive(v):
+    return v.replace(tzinfo=None) if v is not None else None
+
+
+def _corr_display(symbol: str) -> str | None:
+    """Gercek sinyalin `corr_open` kapisiyla ayni eslestirme (scanner._pot_corr_display)."""
+    try:
+        from app.exchange import correlated_symbol, from_display_symbol, to_display_symbol
+        cs = correlated_symbol(from_display_symbol(symbol)[0])
+        return to_display_symbol(cs) if cs else None
+    except Exception:
+        return None
+
+
+def _journal_fill(j) -> tuple:
+    """Eski satirin (dolum zamani kaydi yok) dolum / bitis zamani: Journal `entries.chosen` (yaklasik -- Journal seviyesi)."""
+    if j is None or not j["entries"]:
+        return None, None
+    try:
+        import json
+        ch = (json.loads(j["entries"]) or {}).get("chosen") or {}
+        f = datetime.fromisoformat(ch["t"]) if ch.get("t") else None
+        e = ch.get("at") or j["outcome_at"]
+        e = datetime.fromisoformat(str(e)[:19]) if e else None
+        return f, e
+    except Exception:
+        return None, None
+
+
+def _drop_correlated(rows: list, real: dict) -> list:
+    """13.12 (kullanici: "korele paritede mevcut islem varsa, gercek sistemimizdeki gibi 2. islem hic mevcut olmamali"):
+    dolum aninda korele parite islemdeyse (gercek 1D sinyal ya da sayfada kalan baska potansiyel) potansiyel satir duser.
+    Ilk dolan kazanir (esitlikte once bildirilen). Gercek sinyal satiri hic dusmez. `real`: sembol -> [(dolum, bitis)]."""
+    def busy(spans, f):
+        return any(s <= f and (e is None or e > f) for s, e in spans)
+
+    kept: dict = {}
+    drop = set()
+    order = sorted((r for r in rows if r.get("_fill") is not None), key=lambda r: (r["_fill"], r["_created"] or r["_fill"], r["id"]))
+    for r in order:
+        corr = _corr_display(r["symbol"])
+        is_sig = r["status"].startswith("signal") and r["status"] != "signal_cancelled"
+        if not is_sig and corr is not None and (busy(kept.get(corr, ()), r["_fill"]) or busy(real.get(corr, ()), r["_fill"])):
+            drop.add(r["id"])
+            continue
+        kept.setdefault(r["symbol"], []).append((r["_fill"], r["_exit"]))
+    return [r for r in rows if r["id"] not in drop]
 _RESULT_GROUP = {"tp": {"tp", "tp_nofill"}, "open": {"open", "filled"}}
 
 
@@ -351,7 +401,7 @@ def _signal_status(sig) -> str:
 
 async def build_potential_signals(
     db: AsyncSession, *, tf: str = "all", date_from: str = "", date_to: str = "", status: str = "all",
-    market="all", direction: str = "all", result: str = "all", page: int = 1, store=None,
+    market="all", direction: str = "all", result: str = "all", page: int = 1, store=None, all_rows: bool = False,
 ) -> dict:
     tf = tf if tf in ("all", "1d") else "all"   # 22.11: 1W kapatildi -- sayfada yok (zincirleri arka planda sonuclanir)
     status = status if status in dict(STATUS_FILTERS) else "all"
@@ -380,6 +430,7 @@ async def build_potential_signals(
     syms = sorted({n.symbol for n in notices})
     jmap: dict = {}
     smap: dict = {}
+    real_spans: dict = {}
     if syms:
         try:
             t = SetupJournal.__table__
@@ -387,6 +438,10 @@ async def build_potential_signals(
                 jmap[_key(r["strategy"], r["symbol"], r["direction"], r["purge_time"])] = r
             for s in (await db.execute(select(Signal).where(Signal.symbol.in_(syms)))).scalars().all():
                 smap[_key(s.timeframe or "4h", s.symbol, s.direction, s.purge_time)] = s
+            # 13.12: korele kurali icin gercek sinyallerin islem pencereleri (korele sembol sayfada olmayabilir)
+            for sym, tf_, f_, c_ in (await db.execute(select(Signal.symbol, Signal.timeframe, Signal.entry_filled_time,
+                                                              Signal.closed_at).where(Signal.entry_filled_time.isnot(None)))).all():
+                real_spans.setdefault((tf_ or "4h", sym), []).append((_naive(f_), _naive(c_)))
         except Exception as exc:
             log.warning("potential_signals: journal/signal okunamadi: %s", exc)
 
@@ -495,7 +550,17 @@ async def build_potential_signals(
         if res_r is None:
             res_r = _result_r(res, rr)
         score = n.score if n.score is not None else (j["score"] if j is not None else None)
+        # 13.12: korele kurali icin dolum / bitis zamani (gercek sinyal > zincirin kaydi > Journal yaklasigi)
+        fill_at = exit_at = None
+        if res in _TRADE_RESULTS:
+            if sig is not None:
+                fill_at, exit_at = _naive(sig.entry_filled_time), _naive(sig.closed_at)
+            elif n.filled_at is not None:
+                fill_at, exit_at = _naive(n.filled_at), (_naive(n.result_at) if n.result else None)
+            else:
+                fill_at, exit_at = _journal_fill(j)
         rows.append(dict(
+            _fill=fill_at, _exit=exit_at, _created=_naive(n.created_at),
             id=n.id, strategy=n.strategy, tf_label={"1d": "1D-1H", "1w": "1W-4H"}.get(n.strategy, n.strategy.upper()),
             symbol=n.symbol, direction=n.direction, score=int(score) if score is not None else None,
             bias=(_bias_at(n.symbol, n.created_at) or (j["htf_bias"] if j is not None else None)),
@@ -506,6 +571,7 @@ async def build_potential_signals(
                           and sig.created_at.replace(tzinfo=None) <= n.created_at.replace(tzinfo=None))
                   else GATE_LABELS_TR.get(n.gate or "", GATE_LABELS.get(n.gate or "", n.gate or "—"))),
             gate_code=n.gate,   # 29.11: etiket degisirse sayaclar (watchlist._pot1d_near) kodla eslesir
+            first_delete=(j["deleted_reason"] if j is not None else None),   # 13.12: deleted_before kapisinda ilk silinme nedeni
             status=st, status_label=label, status_color=color, status_why=why,
             result=res, result_label=rlabel, result_color=rcolor,
             notified=_fmt_tsi(n.created_at), updated=_fmt_tsi(n.updated_at),
@@ -522,6 +588,10 @@ async def build_potential_signals(
         except Exception as exc:
             await db.rollback()
             log.warning("potential_signals: sonuc sabitlenemedi: %s", exc)
+
+    # 13.12 (kullanici): "No trade" (CRT asamasinda, seviye olusmadan biten zincir) sayfada yok -- islem hic olmadi.
+    rows = [r for r in rows if r["result"] != "no_trade"]
+    rows = _drop_correlated(rows, {sym: v for (tf_, sym), v in real_spans.items() if tf_ == "1d"})
 
     def _group(st: str) -> str:
         return "cancelled" if st in ("cancelled", "signal_cancelled") else ("signal" if st.startswith("signal") else "watch")
@@ -544,7 +614,8 @@ async def build_potential_signals(
     pages = max(1, (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(max(1, page), pages)
     return dict(
-        rows=shown[(page - 1) * PAGE_SIZE: page * PAGE_SIZE], total=len(shown), page=page, pages=pages,
+        # 13.12: all_rows -> sayfalama yok (Eliminated "Potansiyel sinyaller" sekmesi tek hesapla butun satirlari okur)
+        rows=shown if all_rows else shown[(page - 1) * PAGE_SIZE: page * PAGE_SIZE], total=len(shown), page=page, pages=pages,
         counts=counts, results=results, total_r=total_r, total_r_n=len(shown_r), tf=tf, status=status, date_from=date_from, date_to=date_to,
         markets=markets, direction=direction, result=result, status_filters=STATUS_FILTERS,
         market_filters=MARKET_FILTERS, direction_filters=DIRECTION_FILTERS, result_filters=RESULT_FILTERS, error=error,

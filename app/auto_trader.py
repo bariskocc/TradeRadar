@@ -4,7 +4,7 @@ Motora HIC kanca yok: her AUTO_TRADE_SYNC_SEC'te (30 sn) `signals` tablosundaki 
 pozisyonlarla karsilastirir ve farki kapatir. Restart / kopukluk sonrasi kendiliginden toparlar.
 
 Kurallar (kullanici kararlari 09.12):
-- Yalniz AUTO_TRADE_TFS (1d) ve skor >= AUTO_TRADE_MIN_SCORE (7; motor 6'dan acar). Emir yalniz motor sinyali `waiting_entry`
+- Yalniz AUTO_TRADE_TFS (1d) ve skor >= motorun esigi (13.12'den beri birebir, `min_score_for`; 09.12-13.12 7'ydi). Emir yalniz motor sinyali `waiting_entry`
   iken girilir (limit + bagli SL/TP). Sira PUANA gore (esitlikte RR): yer yoksa daha yuksek puanli sinyal en dusuk puanli
   DOLMAMIS emrin yerini alir (`outranked`, yer acilinca yeniden denenir); acik pozisyon yerinden edilmez.
 - Altcoinde ayni setup (TF + yon + C1 + C2 mumu) en fazla `scanner.STRATEGY_CFG[tf]["same_setup_max"]` (1D 3) emir / pozisyon
@@ -51,10 +51,18 @@ RETRY_SKIPS = ("no_margin", "max_positions", "symbol_busy", "replace", "low_scor
 MAJORS = ("BTC-USDT", "ETH-USDT")   # ayni yapi kurali yalniz altcoinde
 ACTIVE_ROWS = ("pending", "open")
 WORKING = "CONTRACT_PRICE"   # SL/TP tetigi son fiyat (motor mumlari son fiyattan)
+FINALIZE_WAIT = timedelta(minutes=10)   # 13.12: cikis emri borsa gecmisinde bu kadar gorunmezse eldekiyle kapat
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def net_pnl(r) -> float | None:
+    """Borsa net K/Z (13.12): fiyat farki - komisyon (giris + cikis) + funding (isaretli)."""
+    if r.pnl_usd is None:
+        return None
+    return r.pnl_usd - (r.fees_usd or 0.0) + (r.funding_usd or 0.0)
 
 
 def _naive(dt):
@@ -126,6 +134,17 @@ def same_setup_max(tf: str) -> int:
         return 1
 
 
+def min_score_for(tf: str | None, bingx_symbol: str | None) -> float:
+    """Borsaya gitme esigi -- `.env` AUTO_TRADE_MIN_SCORE yoksa motorun kendi sinyal esigi (13.12, birebir)."""
+    if config.AUTO_TRADE_MIN_SCORE is not None:
+        return float(config.AUTO_TRADE_MIN_SCORE)
+    try:
+        from app.scanner import STRATEGY_CFG, _min_score_for
+        return float(_min_score_for(STRATEGY_CFG.get(tf), tf, bingx_symbol))
+    except Exception:
+        return 6.0
+
+
 def _fmt(v: float, prec: int) -> str:
     return f"{v:.{max(0, int(prec))}f}"
 
@@ -151,6 +170,7 @@ class AutoTrader:
         self._isolated: set[str] = set()
         self._lev_set: dict[tuple, int] = {}
         self._max_lev: dict[str, int] = {}
+        self._finalize_wait: dict[int, datetime] = {}   # cikis emri gecmiste gorunmeyen satir -> ilk deneme
 
     # ── durum ──
     @property
@@ -213,9 +233,9 @@ class AutoTrader:
     # ── hesap ──
     @staticmethod
     async def virtual_balance(db: AsyncSession) -> float:
-        rows = (await db.execute(select(ExchangeOrder.pnl_usd, ExchangeOrder.fees_usd)
+        rows = (await db.execute(select(ExchangeOrder.pnl_usd, ExchangeOrder.fees_usd, ExchangeOrder.funding_usd)
                                  .where(ExchangeOrder.status == "closed"))).all()
-        return config.AUTO_TRADE_CAPITAL + sum((p or 0.0) - (f or 0.0) for p, f in rows)
+        return config.AUTO_TRADE_CAPITAL + sum((p or 0.0) - (f or 0.0) + (fu or 0.0) for p, f, fu in rows)
 
     async def _guard(self, client: BingXTradeClient) -> bool:
         if client.recent_errors() >= MAX_ERRORS:
@@ -264,6 +284,7 @@ class AutoTrader:
                     self.last_error = str(e)
                     await self._guard(client)
                     return summary
+            await self._refinance_once(db, client)
             specs = await self._call(client, client.contract_specs(), what="contracts") or {}
             orders = await self._call(client, client.open_orders(), what="openOrders")
             positions = await self._call(client, client.positions(), what="positions")
@@ -330,7 +351,7 @@ class AutoTrader:
         row.score = float(s.bias_score) if s.bias_score is not None else None
         row.rr = plan_rr(s.entry_price, s.stop_loss, s.take_profit)
         row.setup_key = setup_key_of(s, bsym)
-        if (s.bias_score or 0) < config.AUTO_TRADE_MIN_SCORE:
+        if (s.bias_score or 0) < min_score_for(s.timeframe, bsym):
             return skip("low_score")
         spec = specs.get(bsym)
         if spec is None or not spec.get("api_open", True):
@@ -494,6 +515,7 @@ class AutoTrader:
         if pos is None:
             await self._finalize(client, r, now, summary)
             return
+        self._finalize_wait.pop(r.id, None)
         close_reason = None
         if s is not None and s.status not in ("waiting_entry", "active") and s.exit_reason == "week_close":
             close_reason = "week_close"
@@ -529,13 +551,30 @@ class AutoTrader:
         summary["be"] += 1
         log.info("AUTO BE: %s %s #%s SL -> %s", r.symbol, r.direction, r.signal_id, new_sl)
 
-    async def _finalize(self, client, r: ExchangeOrder, now, summary):
-        """Pozisyon kapandi: cikis fiyati / komisyon borsanin emir gecmisinden."""
+    async def _finalize(self, client, r: ExchangeOrder, now, summary, end: datetime | None = None,
+                        backfill: bool = False):
+        """Pozisyon kapandi: cikis fiyati / komisyon / funding borsanin kayitlarindan.
+
+        13.12 duzeltmeleri: (1) giris emrinin komisyonu emrin kendisinden (get_order) -- fullOrder startTime'i emrin
+        ACILIS zamanina gore suzuyor, dolumdan saatler once konan limit emrin komisyonu kaciyordu; (2) funding (8 saatte
+        bir) `user/income` FUNDING_FEE'den, isaretli; (3) cikis emri gecmiste henuz gorunmuyorsa (BingX gecikmesi --
+        OP #379: 10 sn sonra sorulunca bos, PnL hic yazilmadi) satir acik kalir, sonraki turda tekrar denenir
+        (en fazla FINALIZE_WAIT); (4) fullOrder araligi 7 gunu gecemez (109400) -> baslangic kirpilir.
+        backfill=True: kapanmis eski satiri yeniden hesapla (durum / closed_at / sayac degismez)."""
         t0 = r.filled_at or r.created_at or (now - timedelta(days=7))
         if t0.tzinfo is None:   # SQLite tz'siz dondurur (UTC)
             t0 = t0.replace(tzinfo=timezone.utc)
-        start = int((t0 - timedelta(minutes=5)).timestamp() * 1000)
-        hist = await self._call(client, client.order_history(r.bingx_symbol, start), r, "fullOrder") or []
+        t_end = end or now
+        if t_end.tzinfo is None:
+            t_end = t_end.replace(tzinfo=timezone.utc)
+        start_dt = max(t0 - timedelta(minutes=5), t_end - timedelta(days=6, hours=23))
+        start = int(start_dt.timestamp() * 1000)
+        end_ms = int(t_end.timestamp() * 1000) if end else None
+        hist = await self._call(client, client.order_history(r.bingx_symbol, start, end_ms), r, "fullOrder")
+        if hist is None:   # istek hatasi: sonraki turda tekrar
+            if not backfill and not self._finalize_give_up(r, now):
+                return
+            hist = []
         closing = "SELL" if r.direction == "LONG" else "BUY"
         exits, fees, kind = [], 0.0, None
         opening = "BUY" if r.direction == "LONG" else "SELL"
@@ -547,23 +586,40 @@ class AutoTrader:
             # Faz 0b (09.12): fullOrder sembolun BUTUN gecmisini verir -- yalniz bu pozisyonun yonu ve dolumdan sonrasi
             if self._dual and str(o.get("positionSide", r.direction)).upper() != r.direction:
                 continue
-            is_entry = str(o.get("orderId")) == str(r.order_id)
+            if str(o.get("orderId")) == str(r.order_id):
+                continue   # giris komisyonu asagida emrin kendisinden
             try:
                 ut = int(o.get("updateTime") or o.get("time") or 0)
             except (TypeError, ValueError):
                 ut = 0
-            if not is_entry and (ut and ut < t_min or str(o.get("side", "")).upper() == opening):
+            if ut and ut < t_min or str(o.get("side", "")).upper() == opening:
+                continue
+            if str(o.get("side", "")).upper() != closing:
                 continue
             try:
                 fees += abs(float(o.get("commission") or 0))
+                exits.append((float(o.get("avgPrice") or 0), float(o.get("executedQty") or 0)))
+            except (TypeError, ValueError):
+                continue
+            kind = str(o.get("type", "")).upper()
+        if not exits and not backfill and not self._finalize_give_up(r, now):
+            return   # cikis emri henuz gecmiste yok
+        self._finalize_wait.pop(r.id, None)
+        if r.order_id:
+            eo = await self._call(client, client.get_order(r.bingx_symbol, r.order_id), r, "order fee")
+            try:
+                fees += abs(float((eo or {}).get("commission") or 0))
             except (TypeError, ValueError):
                 pass
-            if str(o.get("side", "")).upper() == closing and not is_entry:
-                try:
-                    exits.append((float(o.get("avgPrice") or 0), float(o.get("executedQty") or 0)))
-                except (TypeError, ValueError):
-                    continue
-                kind = str(o.get("type", "")).upper()
+        inc = await self._call(client, client.income(r.bingx_symbol, "FUNDING_FEE",
+                                                     int(max(t0, t_end - timedelta(days=6, hours=23)).timestamp() * 1000),
+                                                     end_ms), r, "funding")
+        funding = 0.0
+        for it in inc or []:
+            try:
+                funding += float(it.get("income") or 0)
+            except (TypeError, ValueError):
+                pass
         if exits and sum(q for _, q in exits) > 0:
             q = sum(q for _, q in exits)
             r.exit_price = sum(p * q_ for p, q_ in exits) / q
@@ -571,20 +627,45 @@ class AutoTrader:
         if r.exit_price and r.fill_price and r.qty:
             r.pnl_usd = sgn * (r.exit_price - r.fill_price) * r.qty
         r.fees_usd = fees
-        if r.exit_reason is None:
+        r.funding_usd = funding if inc is not None else (r.funding_usd if backfill else None)
+        if r.exit_reason in (None, "unknown"):
             if kind and kind.startswith("TAKE_PROFIT"):
                 r.exit_reason = "tp"
             elif kind and kind.startswith("STOP"):
                 r.exit_reason = "be" if r.sl_moved_at else "sl"
             else:
                 r.exit_reason = "manual" if exits else "unknown"
-        if r.pnl_usd is not None and r.risk_usd:
-            r.r_exchange = (r.pnl_usd - (r.fees_usd or 0.0)) / r.risk_usd
-        r.status, r.closed_at, r.updated_at = "closed", now, now
-        summary["closed"] += 1
-        log.info("AUTO CLOSED: %s %s #%s %s exit %s PnL $%s fee $%.4f R %s", r.symbol, r.direction, r.signal_id,
+        net = net_pnl(r)
+        if net is not None and r.risk_usd:
+            r.r_exchange = net / r.risk_usd
+        if not backfill:
+            r.status, r.closed_at = "closed", now
+            summary["closed"] += 1
+        r.updated_at = now
+        log.info("AUTO CLOSED%s: %s %s #%s %s exit %s PnL $%s fee $%.4f funding $%.4f R %s",
+                 " (yeniden hesap)" if backfill else "", r.symbol, r.direction, r.signal_id,
                  r.exit_reason, r.exit_price, None if r.pnl_usd is None else round(r.pnl_usd, 4), r.fees_usd or 0.0,
-                 None if r.r_exchange is None else round(r.r_exchange, 2))
+                 r.funding_usd or 0.0, None if r.r_exchange is None else round(r.r_exchange, 2))
+
+    def _finalize_give_up(self, r: ExchangeOrder, now) -> bool:
+        """Cikis emri gecmiste yoksa ilk gorulmeden FINALIZE_WAIT sonra eldekiyle kapat."""
+        first = self._finalize_wait.setdefault(r.id, now)
+        return now - first >= FINALIZE_WAIT
+
+    async def _refinance_once(self, db: AsyncSession, client) -> None:
+        """13.12: funding'den ve giris komisyonundan once kapanmis satirlari (funding_usd NULL) bir kez yeniden hesapla."""
+        if getattr(self, "_refinanced", False):
+            return
+        rows = (await db.execute(select(ExchangeOrder).where(
+            ExchangeOrder.status == "closed", ExchangeOrder.fill_price.is_not(None),
+            ExchangeOrder.funding_usd.is_(None)))).scalars().all()
+        for r in rows:
+            if not await self._guard(client):
+                return
+            c_at = r.closed_at.replace(tzinfo=timezone.utc) if r.closed_at.tzinfo is None else r.closed_at
+            await self._finalize(client, r, _now(), {}, end=c_at + timedelta(minutes=30), backfill=True)
+        await db.commit()
+        self._refinanced = True
 
     # ── sayfa ──
     async def status(self, db: AsyncSession) -> dict:
@@ -599,13 +680,15 @@ class AutoTrader:
             "paused": self.paused, "pause_reason": self.pause_reason,
             "last_sync": self.last_sync, "last_error": self.last_error, "last_summary": self.last_summary,
             "errors_15m": c.recent_errors() if c else 0, "requests": c.requests if c else 0,
-            "capital": config.AUTO_TRADE_CAPITAL, "risk_pct": config.AUTO_TRADE_RISK_PCT, "min_score": config.AUTO_TRADE_MIN_SCORE,
+            "capital": config.AUTO_TRADE_CAPITAL, "risk_pct": config.AUTO_TRADE_RISK_PCT, "min_score": min_score_for((config.AUTO_TRADE_TFS or ("1d",))[0], None),
             "max_positions": config.AUTO_TRADE_MAX_POSITIONS, "max_margin_pct": config.AUTO_TRADE_MAX_MARGIN_PCT,
             "tfs": ",".join(config.AUTO_TRADE_TFS), "balance": bal,
             "margin_used": sum(r.margin or 0 for r in active), "margin_cap": bal * config.AUTO_TRADE_MAX_MARGIN_PCT / 100,
             "risk_next": bal * config.AUTO_TRADE_RISK_PCT / 100,
             "n_active": len(active), "n_closed": len(closed),
-            "pnl_total": sum((r.pnl_usd or 0) - (r.fees_usd or 0) for r in closed),
+            "pnl_total": sum(net_pnl(r) or 0 for r in closed),
+            "fees_total": sum(r.fees_usd or 0 for r in closed),
+            "funding_total": sum(r.funding_usd or 0 for r in closed),
             "wins": sum(1 for r in closed if (r.r_exchange or 0) > 0.05),
             "losses": sum(1 for r in closed if (r.r_exchange or 0) < -0.05),
             "r_exchange": sum(r.r_exchange or 0 for r in closed),

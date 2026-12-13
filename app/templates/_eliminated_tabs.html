@@ -1,0 +1,6 @@
+{# 13.12 (kullanici): Eliminated sekmeleri -- tum setuplar / yalniz potansiyel sinyaller #}
+<div class="flex gap-1 mb-5 border-b border-dark-600">
+    {% for key, label, href in [('all', 'Tüm setuplar', '/eliminated'), ('potential', 'Potansiyel sinyaller', '/eliminated?view=potential')] %}
+    <a href="{{ href }}" class="px-4 py-2 text-sm -mb-px border-b-2 {% if view == key %}border-accent-blue text-white font-semibold{% else %}border-transparent text-gray-400 hover:text-white{% endif %}">{{ label }}</a>
+    {% endfor %}
+</div>

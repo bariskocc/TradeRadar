@@ -236,7 +236,7 @@ PREFILL_TP_CANCEL_FRAC = 0.80
 # Kacan setupa geride kalan FVG'den giris (03.12, kullanici: "nasil daha fazla islem gelir" -- XLM 1D SHORT): yalniz 1D.
 # Fiyat motorun girisine donmeden giris -> TP yolunun %50'sini gittiyse emir, supurme ucundan beri olusmus, delinmemis,
 # fiyata EN YAKIN ayni yonlu LTF FVG'nin yakin ucuna gecer (entry_model = "fvg"); sonra daha yakin FVG olursa ona, asla
-# derine degil. SL ve TP ayni (C2 ucu / C1 ucu), bu giriste de RR >= 2 (03.12 aksam, kullanici: FET #298 RR 1.12
+# derine degil. TP ayni (C1 ucu); SL 13.12'den beri FVG'nin BACAGI (asagi), bu giriste de RR >= 2 (03.12 aksam, kullanici: FET #298 RR 1.12
 # gelmemeliydi; sabah 1.0 ile acilmisti, XLM vakasi RR 1.04 artik dolmaz). %80 goruldu
 # ve uygun FVG yoksa eski `near_tp` iptali (yalniz mum kapanisinda, tespitte). Portfoy oynatmasi (14.09-02.12): 52 -> 55
 # islem, +30.0 -> +34.3R (RR >= 1 ile 62 / +35.6R). Dar stop (C1 / bacak ucu) portfoyde batti, 4H'te tutmadi. IZLEME "Kacan setupa geride kalan FVG'den
@@ -244,6 +244,11 @@ PREFILL_TP_CANCEL_FRAC = 0.80
 RUNAWAY_FVG_TFS = frozenset({"1d"})
 RUNAWAY_SWITCH_FRAC = 0.50
 RUNAWAY_MIN_RR = 2.0
+# 13.12 (kullanici, RUNE 1D 22.11: "fiyat o kadar ilerlediyse C2 ucuna donmez"): FVG girisinin SL'i C2 ucu degil FVG'yi yapan
+# BACAK -- FVG'nin ilk iki mumunun ucu (LONG dip, SHORT tepe); girise en az 1 x son 20 LTF mumunun ort. araligi uzak (darsa
+# acilir), C2 ucunu gecemez. C2 stopuyla FVG girisi RR 2'yi nadiren geciyordu (RUNE: 1.04, bacakla 2.57). Portfoy
+# (tmp/tmp_runaway_stop.py tmp/bos_data, 14.09-02.12): 55 -> 64 islem, +34.3 -> +38.0R. False = C2 ucu (eski).
+RUNAWAY_LEG_STOP = True
 
 
 def _runaway_on(strategy: str | None) -> bool:
@@ -652,7 +657,9 @@ def _set_radar(
     # purge_time yalniz ACIKCA verildiyse kullanilir (radar'daki onceki setup'a yazilmasin).
     stage = reason or {"missed": "past_tp", "same_bar_sl": "past_sl"}.get(state, state)
     if journal_base is not None:
-        entry, rr, model = journal_base
+        entry, rr, model = journal_base[:3]
+        if len(journal_base) > 3 and journal_base[3] is not None:
+            sl = journal_base[3]     # 13.12: FVG emrinin SL'i bacak -- Journal motorun kendi SL'ini (C2 ucu) izler
     journal.note(
         strategy, display_symbol, market, stage,
         direction=direction, purge_time=purge_time, crt_bar_time=crt_bar_time,
@@ -1101,6 +1108,13 @@ _STICKY_LOGGED: set[tuple] = set()
 # `pending_cisd` (duyurulmamis) eski kuralda. False yapmak eski davranisi geri getirir.
 SCORE_LOCK_ON_RECORD = True
 _SCORE_LOCK_LOGGED: set[tuple] = set()
+# C2 kapaninca kilit dolmamis sinyalde biter (13.12, kullanici -- TIA 1D #390): kayit C2 acikken skor 6 (C2 doji +1,
+# donus %56 +1), C2 kirmizi kapandi + donus %36 -> skor 4; kilit silmeyi engelledigi icin esigin altindaki sinyal
+# WAITING'de kaldi. Kilidin gerekcesi C2 acikken mum ici oynamaydi; C2 kapaninca skor kesin. Yalniz C2'yi beklemeyen
+# stratejilerde (1D/1W -- 4H zaten C2 kapanisinda kayit eder) ve yalniz DOLMAMIS sinyalde; dolmus islem kilitli kalir.
+# False yapmak 30.11-13.12 davranisini geri getirir.
+SCORE_LOCK_RELEASE_AT_C2_CLOSE = True
+_SCORE_RELEASE_LOGGED: set[tuple] = set()
 
 
 def _score_locked(sig, setup) -> bool:
@@ -1113,7 +1127,18 @@ def _score_locked(sig, setup) -> bool:
         return False
     if sig.purge_time is None or setup.purge_time is None:
         return False
-    return _as_utc(sig.purge_time) == _as_utc(setup.purge_time)
+    if _as_utc(sig.purge_time) != _as_utc(setup.purge_time):
+        return False
+    if (SCORE_LOCK_RELEASE_AT_C2_CLOSE and getattr(setup, "c2_closed", False)
+            and sig.status == WAITING_STATUS and sig.entry_filled_time is None
+            and not STRATEGY_CFG.get(sig.timeframe, {}).get("require_c2_closed", True)):
+        key = _sticky_key(sig.timeframe, sig.symbol, sig.direction, sig.purge_time)
+        if key not in _SCORE_RELEASE_LOGGED:
+            _SCORE_RELEASE_LOGGED.add(key)
+            log.info("SCORE LOCK RELEASED (C2 closed): %s %s %s -- dolmamis sinyal, skor kapilari uygulanir.",
+                     sig.symbol, sig.timeframe, sig.direction)
+        return False
+    return True
 
 
 def _log_score_lock(sig, setup, strategy: str | None, score, min_score) -> None:
@@ -1911,6 +1936,26 @@ POT_CORR_REASON = "corr_potential"
 POT_MAX_RR = 5.0   # 28.11 (kullanici, once 10): potansiyel WAITING RR tavani; ustu "kalite yok" (lowq), sayfa da gizler
 
 
+async def _pot_corr_in_trade(session: AsyncSession, strategy: str, n: PotentialNotice) -> str | None:
+    """13.12 (kullanici: "korele paritede mevcut islem varsa, gercek sistemimizdeki gibi 2. islem hic mevcut olmamali"):
+    zincir dolarken korele parite islemde mi -- ayni stratejide dolmus (`active`) gercek sinyal ya da dolmus, bitmemis
+    potansiyel zincir. Gercek sistemin `corr_open` kapisi dolum aninda da bakar (03.12, yalniz dolmus islem); ayni eslestirme
+    (`correlated_symbol`). Doluysa kisa aciklama, degilse None."""
+    corr = _pot_corr_display(n.symbol)
+    if corr is None:
+        return None
+    sig = (await session.execute(select(Signal.id).where(
+        Signal.timeframe == strategy, Signal.symbol == corr, Signal.status == "active"))).first()
+    if sig is not None:
+        return f"{corr} sinyal #{sig[0]}"
+    pot = (await session.execute(select(PotentialNotice.id).where(
+        PotentialNotice.strategy == strategy, PotentialNotice.symbol == corr, PotentialNotice.id != n.id,
+        PotentialNotice.cancelled.is_(False), PotentialNotice.state == "fill"))).first()
+    if pot is not None:
+        return f"{corr} potansiyel #{pot[0]}"
+    return None
+
+
 async def _pot_drop_correlated(session: AsyncSession, strategy: str, n: PotentialNotice) -> None:
     """Zincir doldugu an korele paritenin dolmamis (crt / wait) zincirini sessizce dusur. 28.11."""
     try:
@@ -2054,6 +2099,14 @@ async def _track_potential_bar(session: AsyncSession, strategy: str, symbol: str
                     close_at = (bts + ltf).replace(tzinfo=None)
                     for e in pot_step_bar(n, bts, hi_, lo_, ltf):
                         if e == "fill":
+                            # 13.12: korele parite islemdeyse ikinci islem yok -- zincir sessizce duser (ACTIVE gitmez),
+                            # satir silinmez (yeniden kurulmasin), sayfa `POT_CORR_REASON`'u gizler.
+                            busy = await _pot_corr_in_trade(session, strategy, n)
+                            if busy is not None:
+                                n.cancelled, n.cancel_reason = True, POT_CORR_REASON
+                                log.info("POTENTIAL CORR DROP %s: %s %s dolumda (korele islemde: %s)",
+                                         strategy.upper(), n.symbol, n.direction, busy)
+                                break
                             await _pot_drop_correlated(session, strategy, n)
                             mid = await _pot_send(format_potential_filled(
                                 n.symbol, strategy, n.direction, n.entry, n.sl, n.tp, n.rr, n.score, n.model), n.tg_message_id)
@@ -2069,9 +2122,10 @@ async def _track_potential_bar(session: AsyncSession, strategy: str, symbol: str
                                      n.result, n.result_r)
                     n.tracked_to = close_at
                     changed = True
-                    if n.state == "done":
+                    if n.state == "done" or n.cancelled:
                         break
-            if n.state in ("wait", "fill") and n.wait_at is not None and now - _as_utc(n.wait_at) > POT_HORIZON[strategy]:
+            if (not n.cancelled and n.state in ("wait", "fill") and n.wait_at is not None
+                    and now - _as_utc(n.wait_at) > POT_HORIZON[strategy]):
                 n.result, n.result_r, n.state = "expired", None, "done"
                 n.result_at = now.replace(tzinfo=None)
                 if POT_WAIT_MESSAGE or n.filled_at is not None:   # 02.12: dolmamis zincirin "sure doldu"su gitmez
@@ -2682,8 +2736,11 @@ def _runaway_fvg_entry(
     cisd_time: datetime | None,
     c2_from,
     keep: float | None = None,
+    keep_sl: float | None = None,
 ) -> dict | None:
-    """Kacan setup (03.12, RUNAWAY_FVG_TFS): {"entry", "moved", "bar"} ya da None (gecis yok).
+    """Kacan setup (03.12, RUNAWAY_FVG_TFS): {"entry", "sl", "moved", "bar"} ya da None (gecis yok).
+    `sl` (13.12): RUNAWAY_LEG_STOP ise FVG'nin bacagi, degilse motorun SL'i (`stop_loss`, C2 ucu).
+    `keep_sl`: korunan FVG emrinin SL'i.
 
     Yalniz KAPANMIS LTF mumlari. `entry` motorun kendi girisi. Giris onaydan sonra gorulduyse gecis yok (normal dolum yolu).
     `keep`: emir daha once FVG'ye gecmisse o seviye -- yalniz fiyata daha yakin FVG onun yerini alir, derine inmez.
@@ -2709,7 +2766,9 @@ def _runaway_fvg_entry(
         if H[cb:].max() < e0 + RUNAWAY_SWITCH_FRAC * (tp - e0):
             return None
     ext = a + int(np.argmin(L[a:cb + 1]))
-    best = None
+    avg = float((H[max(0, n - 20):] - L[max(0, n - 20):]).mean())   # karar anindaki ort. LTF araligi (bacak stopunun tabani)
+    _dec = max(len(f"{abs(float(v)):.10f}".rstrip("0").split(".")[1]) for v in (entry, stop_loss, take_profit))
+    best = None                                        # (giris, sl) -- LONG uzayi
     for k in range(max(ext + 1, 1), n - 1):            # k = orta mum
         f_lo, f_hi = H[k - 1], L[k + 1]
         if f_hi <= f_lo or not e0 < f_hi < min(tp, close[-1]):
@@ -2719,16 +2778,20 @@ def _runaway_fvg_entry(
             continue
         if k + 2 < n and L[k + 2:].min() <= f_lo:
             continue                                   # delinmis
-        if (tp - f_hi) / (f_hi - sl) < RUNAWAY_MIN_RR:
+        f_sl = sl
+        if RUNAWAY_LEG_STOP:
+            f_sl = max(sl, min(min(L[k - 1], L[k]), f_hi - avg))   # bacak ucu, en az 1 x ort. aralik, C2 ucunu gecmez
+            f_sl = sg * round(sg * f_sl, _dec)                     # fiyatin ondalik sayisina (gosterim; borsa kendi adimina yuvarlar)
+        if (tp - f_hi) / (f_hi - f_sl) < RUNAWAY_MIN_RR:
             continue
-        if best is None or f_hi > best:
-            best = f_hi
+        if best is None or f_hi > best[0]:
+            best = (f_hi, f_sl)
     bar = work.index[-1].to_pydatetime()
-    if keep is not None and (best is None or best <= sg * float(keep)):
-        return {"entry": float(keep), "moved": False, "bar": bar}
+    if keep is not None and (best is None or best[0] <= sg * float(keep)):
+        return {"entry": float(keep), "sl": float(keep_sl if keep_sl is not None else stop_loss), "moved": False, "bar": bar}
     if best is None:
         return None
-    return {"entry": float(sg * best), "moved": True, "bar": bar}
+    return {"entry": float(sg * best[0]), "sl": float(sg * best[1]), "moved": True, "bar": bar}
 
 
 def _keep_resting_entry(cisd, sig: Signal):
@@ -4300,23 +4363,28 @@ async def _detect_and_create_waiting_locked(
     runaway = None
     if _runaway_on(strategy) and cisd.confirmed:
         keep = None
-        if (fvg_pending and float(existing_pending.stop_loss) == float(cisd.stop_loss)
+        # 13.12: FVG emrinin SL'i kendi bacagi (C2 ucu degil) -- emir, SL'i C2 ucunu gecmiyorsa ve TP ayniysa korunur
+        # (eskiden SL esitligi aranirdi). Eski (C2 stoplu) FVG emri de bu kosulu saglar, kendi SL'iyle korunur.
+        _sg = 1.0 if setup.direction == "LONG" else -1.0
+        if (fvg_pending and existing_pending.stop_loss is not None
+                and _sg * float(existing_pending.stop_loss) >= _sg * float(cisd.stop_loss)
                 and float(existing_pending.take_profit) == float(cisd.take_profit)
                 # RR tabaninin altinda kalan emir korunmaz (03.12: taban 1 -> 2'den once konmus) -- motorun girisine doner
-                and (_calc_planned_rr(existing_pending.entry_price, cisd.stop_loss, cisd.take_profit) or 0) >= RUNAWAY_MIN_RR):
+                and (_calc_planned_rr(existing_pending.entry_price, existing_pending.stop_loss, cisd.take_profit) or 0) >= RUNAWAY_MIN_RR):
             keep = float(existing_pending.entry_price)
+        keep_sl = float(existing_pending.stop_loss) if keep is not None else None
         resting = keep is not None and _resting_fill_ts(existing_pending, df_ltf, cfg) is not None
         if resting:      # FVG emri son mumda doldu -- tasinmaz
-            runaway = {"entry": keep, "moved": False, "bar": None}
+            runaway = {"entry": keep, "sl": keep_sl, "moved": False, "bar": None}
         else:
             runaway = await _cpu(
                 _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
-                cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep,
+                cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep, keep_sl,
             )
 
     ts_info = _tight_stop_info(cisd.entry_price, cisd.stop_loss, df_ltf, cfg, setup.market_type)
     if ts_info["tight"] and runaway is not None:
-        alt = _tight_stop_info(runaway["entry"], cisd.stop_loss, df_ltf, cfg, setup.market_type)
+        alt = _tight_stop_info(runaway["entry"], runaway["sl"], df_ltf, cfg, setup.market_type)
         if not alt["tight"]:
             tk = ("tight_fvg",) + _sticky_key(strategy, setup.symbol, setup.direction, setup.purge_time)
             if tk not in _STICKY_LOGGED:
@@ -4387,10 +4455,12 @@ async def _detect_and_create_waiting_locked(
         _as_utc(setup.purge_time) + timedelta(hours=float(cfg["c2_hours"]))
         if cfg.get("require_c2_closed") and setup.purge_time is not None else None
     )
-    base_entry, base_rr, base_model = None, None, None
+    base_entry, base_rr, base_model, base_sl = None, None, None, None
     if runaway is not None:
         base_entry, base_rr, base_model = cisd.entry_price, planned_rr, getattr(cisd, "entry_model", None) or "cisd"
+        base_sl = cisd.stop_loss
         cisd.entry_price, cisd.entry_model = runaway["entry"], "fvg"
+        cisd.stop_loss = runaway["sl"]                  # 13.12: bacak stopu (RUNAWAY_LEG_STOP)
         planned_rr = _calc_planned_rr(cisd.entry_price, cisd.stop_loss, cisd.take_profit)
         if runaway["moved"]:
             cisd.zone_ready_time = runaway["bar"]       # emir bu mum kapaninca kondu; dolum sonraki mumdan
@@ -4706,12 +4776,12 @@ async def _detect_and_create_waiting_locked(
         score=setup.bias_score, bias=htf_bias, weekly_bias=weekly_bias, rr=planned_rr,
         entry=cisd.entry_price, sl=cisd.stop_loss, tp=cisd.take_profit,
         smt=setup.smt_pair, pd=setup.pd_array,
-        **({"model": "fvg", "journal_base": (base_entry, base_rr, base_model)} if runaway is not None else {}),
+        **({"model": "fvg", "journal_base": (base_entry, base_rr, base_model, base_sl)} if runaway is not None else {}),
     )
     if runaway is not None and runaway["moved"]:
-        log.info("RUNAWAY FVG: %s %s giris %s (%s) -> FVG %s, RR %.2f (TP yolunun %%%.0f'i dolmadan goruldu).",
-                 setup.symbol, setup.direction, base_entry, base_model, cisd.entry_price, planned_rr or 0.0,
-                 RUNAWAY_SWITCH_FRAC * 100)
+        log.info("RUNAWAY FVG: %s %s giris %s (%s) -> FVG %s, SL %s -> %s, RR %.2f (TP yolunun %%%.0f'i dolmadan goruldu).",
+                 setup.symbol, setup.direction, base_entry, base_model, cisd.entry_price, base_sl, cisd.stop_loss,
+                 planned_rr or 0.0, RUNAWAY_SWITCH_FRAC * 100)
         if existing_pending is not None and signal.status == WAITING_STATUS:
             await _notify_entry_moved(signal)
     elif fvg_pending and runaway is None and signal.status == WAITING_STATUS:

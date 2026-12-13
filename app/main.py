@@ -625,13 +625,10 @@ def _period_summary(closed: list[tuple[datetime, Signal]], start: datetime, end:
         "avg_r": round(total / n, 2) if n else None,
         "best": _pick(max(sigs, key=by_r)) if n else None,
         "worst": _pick(min(sigs, key=by_r)) if n > 1 else None,
-        # Kapali stratejinin (1H) donemde islemi varsa cipi de gorunur; yoksa ciplerin toplami
-        # ozetin toplamini tutmaz.
+        # 13.12: ozet yalniz _DASH_TFS islemlerinden (kapali 1H'in cipi artik cikmaz)
         "by_tf": [
             {"label": _tf_label(tf), **_group(lambda s, tf=tf: (s.timeframe or "4h") == tf)}
-            for tf in _DASH_TFS + tuple(
-                t for t in ("1h",) if any((s.timeframe or "4h") == t for s in sigs)
-            )
+            for tf in _DASH_TFS
         ],
         "by_market": [
             {"label": label, **_group(lambda s, mk=mk: s.market_type in mk)}
@@ -649,7 +646,7 @@ async def _period_activity(db: AsyncSession, start: datetime, end: datetime) -> 
         SetupJournal.first_seen >= s0,
         SetupJournal.first_seen < e0,
         SetupJournal.best_stage.notin_(tuple(PRE_SETUP_STAGES)),
-        SetupJournal.strategy.notin_(("sd", "sd1h", "sd15m") + HIDDEN_TFS),   # 12.12: gizli stratejiler (1W, 4H) sayilmaz
+        SetupJournal.strategy.in_(_DASH_TFS),   # 13.12: yalniz acik strateji (1D) -- 1H / 1W / 4H / S/D sayilmaz
     )
     setups = (await db.execute(select(func.count()).select_from(SetupJournal).where(*in_range))).scalar() or 0
     signals = (await db.execute(
@@ -658,7 +655,7 @@ async def _period_activity(db: AsyncSession, start: datetime, end: datetime) -> 
     )).scalar() or 0
     filled = (await db.execute(
         select(func.count()).select_from(Signal)
-        .where(Signal.entry_filled_time >= s0, Signal.entry_filled_time < e0, _visible_tf())
+        .where(Signal.entry_filled_time >= s0, Signal.entry_filled_time < e0, Signal.timeframe.in_(_DASH_TFS))
     )).scalar() or 0
     since = _utc((await db.execute(select(func.min(SetupJournal.first_seen)))).scalar())
     return {
@@ -1040,16 +1037,20 @@ async def dashboard(
         and (pa := _signal_period_at(s)) is not None
     ]
 
-    summary = _period_summary(closed, start, end)
+    # 13.12 (kullanici): donem ozeti (All time dahil) yalniz acik stratejiler (_DASH_TFS = 1D) -- 28.09'da kapanan 1H'in
+    # gecmis islemleri ozeti sisiriyordu; strateji karti ve saglik seridindeki "1D all time" ile ayni kume.
+    closed_dash = [c for c in closed if (c[1].timeframe or "4h") in _DASH_TFS]
+    summary = _period_summary(closed_dash, start, end)
     if kind == "all":
         summary["prev_total_r"] = summary["delta_r"] = None
     else:
-        prev = _period_summary(closed, prev_start, prev_end)
+        prev = _period_summary(closed_dash, prev_start, prev_end)
         summary["prev_total_r"] = prev["total_r"] if prev["n"] else None
         summary["delta_r"] = round(summary["total_r"] - prev["total_r"], 2) if prev["n"] else None
 
     # "Tum zamanlar" = DB'deki ilk sinyal kaydindan beri; baslikta yazsin ki aralik belirsiz kalmasin.
-    first_created = _utc((await db.execute(select(func.min(Signal.created_at)))).scalar())
+    first_created = _utc((await db.execute(select(func.min(Signal.created_at))
+                                           .where(Signal.timeframe.in_(_DASH_TFS)))).scalar())
 
     live = await _dashboard_live_context(db)
     return templates.TemplateResponse(request=request, name="dashboard.html", context={
@@ -1604,11 +1605,21 @@ async def eliminated_page(
     result: str = Query(default="all"),
     symbol: str = Query(default=""),
     page: int = Query(default=1),
+    view: str = Query(default="all"),
 ):
-    """Sinyale donusmeyen setuplar (22.10): hangi filtre eledi, sonra TP mi SL mi. Veri app/eliminated.py."""
+    """Sinyale donusmeyen setuplar (22.10): hangi filtre eledi, sonra TP mi SL mi. Veri app/eliminated.py.
+    `view=potential` (13.12, kullanici): yalniz potansiyel bildirilen setuplar -- kazanc kesen kapi var mi."""
     user = get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
+    if view == "potential":
+        from app.eliminated import build_potential_gates
+        pdata = await build_potential_gates(db, market=market, days=days, gate=gate, result=result,
+                                            store=market_data.store)
+        base_qs = urlencode({"view": "potential", "market": pdata["market"], "days": pdata["days"]})
+        return templates.TemplateResponse(request=request, name="eliminated_potential.html", context={
+            "user": user, "active_page": "eliminated", "base_qs": base_qs, "view": "potential", **pdata,
+        })
     from app.eliminated import build_eliminated
     data = await build_eliminated(db, tf=tf, market=market, days=days, gate=gate, result=result,
                                   symbol=symbol, page=page)
@@ -1618,6 +1629,7 @@ async def eliminated_page(
         "user": user,
         "active_page": "eliminated",
         "base_qs": base_qs,
+        "view": "all",
         **data,
     })
 
@@ -1724,7 +1736,8 @@ async def pairs_page(
 @app.get("/auto-trade", response_class=HTMLResponse)
 async def auto_trade_page(request: Request, db: AsyncSession = Depends(get_db),
                           msg: str | None = Query(default=None), ok: int = Query(default=1),
-                          view: str = Query(default="overview"), days: int = Query(default=0)):
+                          view: str = Query(default="overview"), days: int = Query(default=0),
+                          all: int = Query(default=0)):
     """BingX otomatik islem (09.12, kullanici -- TODO 5q): durum, sanal bakiye, emirler (overview) ve Bot vs BingX
     karsilastirmasi (compare). Hesap app/auto_trader.py."""
     user = get_current_user(request)
@@ -1736,7 +1749,7 @@ async def auto_trade_page(request: Request, db: AsyncSession = Depends(get_db),
     cmp = await auto_trader.compare(db, days or None) if view == "compare" else None
     return templates.TemplateResponse(request=request, name="auto_trade.html", context={
         "user": user, "active_page": "auto_trade", "st": st, "msg": msg, "msg_ok": bool(ok),
-        "view": view, "days": days, "cmp": cmp})
+        "view": view, "days": days, "cmp": cmp, "show_all": bool(all)})
 
 
 @app.post("/auto-trade/{action}")

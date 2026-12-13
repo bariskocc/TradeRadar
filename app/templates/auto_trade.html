@@ -75,6 +75,7 @@
                     <p class="text-xs text-gray-500">Virtual balance</p>
                     <p class="text-xl font-bold text-white mt-1">{{ usd(st.balance) }}</p>
                     <p class="text-xs text-gray-500 mt-1">start {{ usd(st.capital) }} · net <span class="{{ rcls(st.pnl_total) }}">{{ usd(st.pnl_total) }}</span></p>
+                    <p class="text-xs text-gray-500">fees −{{ usd(st.fees_total) }} · funding <span class="{{ rcls(st.funding_total) }}">{{ usd(st.funding_total) }}</span></p>
                 </div>
                 <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
                     <p class="text-xs text-gray-500">Next trade risk</p>
@@ -93,7 +94,16 @@
                 </div>
             </div>
 
-            <!-- Islemler -->
+            <!-- Islemler: 13.12 (kullanici) -- gonderilmeyen / iptal / hatali satirlar varsayilan gizli (nedenleri Bot vs BingX'te) -->
+            {% set real_rows = st.rows|selectattr('status', 'in', ['pending', 'open', 'closed'])|list %}
+            {% set hidden_n = st.rows|length - real_rows|length %}
+            {% set shown_rows = st.rows if show_all else real_rows %}
+            {% if hidden_n %}
+            <p class="mb-2 text-xs text-gray-500">
+                {% if show_all %}Showing all rows · <a href="/auto-trade" class="text-accent-blue hover:underline">hide not placed / cancelled ({{ hidden_n }})</a>
+                {% else %}Resting, open and closed trades · <a href="/auto-trade?all=1" class="text-accent-blue hover:underline">show not placed / cancelled ({{ hidden_n }})</a>{% endif %}
+            </p>
+            {% endif %}
             <div class="bg-dark-800 rounded-xl border border-dark-600 overflow-x-auto">
                 <table class="w-full">
                     <thead>
@@ -114,7 +124,7 @@
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-dark-700">
-                        {% for r in st.rows %}
+                        {% for r in shown_rows %}
                         <tr>
                             <td class="px-3 py-2 text-xs text-white whitespace-nowrap">{{ fmt_ui_symbol(r.symbol) }} <span class="{% if r.direction == 'LONG' %}text-green-400{% else %}text-red-400{% endif %}">{{ r.direction }}</span></td>
                             <td class="px-3 py-2 text-xs text-gray-400">#{{ r.signal_id }} {{ r.timeframe|upper }}</td>
@@ -134,7 +144,8 @@
                             <td class="px-3 py-2 text-xs text-right text-gray-300 whitespace-nowrap">{% if r.qty %}{{ r.qty }} · {{ r.leverage }}x{% else %}—{% endif %}</td>
                             <td class="px-3 py-2 text-xs text-right text-gray-300">{{ usd(r.margin) }}</td>
                             <td class="px-3 py-2 text-xs text-right text-gray-300">{{ usd(r.risk_usd) }}</td>
-                            <td class="px-3 py-2 text-xs text-right {{ rcls(r.pnl_usd) }}">{% if r.pnl_usd is not none %}{{ usd(r.pnl_usd - (r.fees_usd or 0)) }}{% else %}—{% endif %}</td>
+                            {% set net = (r.pnl_usd - (r.fees_usd or 0) + (r.funding_usd or 0)) if r.pnl_usd is not none else none %}
+                            <td class="px-3 py-2 text-xs text-right {{ rcls(net) }}"{% if net is not none %} title="price {{ usd(r.pnl_usd) }} · fees −{{ usd(r.fees_usd or 0) }} · funding {{ usd(r.funding_usd) if r.funding_usd is not none else '—' }}"{% endif %}>{% if net is not none %}{{ usd(net) }}{% else %}—{% endif %}</td>
                             <td class="px-3 py-2 text-xs text-right whitespace-nowrap"><span class="{{ rcls(r.r_exchange) }}">{{ rfmt(r.r_exchange) }}</span> <span class="text-gray-500">/</span> <span class="{{ rcls(r.engine_r) }}">{{ rfmt(r.engine_r) }}</span></td>
                             <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">{{ (r.closed_at or r.filled_at or r.created_at)|fmt_date_tsi }}</td>
                         </tr>
@@ -146,7 +157,7 @@
             </div>
 
             <p class="mt-4 text-xs text-gray-500">Settings come from .env (AUTO_TRADE_*): start capital {{ usd(st.capital) }}, risk {{ '%.1f'|format(st.risk_pct) }}%, max {{ st.max_positions }} trades (open + resting), total margin ≤ {{ '%.0f'|format(st.max_margin_pct) }}% of balance, isolated margin, one trade per symbol.
-            Only signals with score ≥ {{ '%g'|format(st.min_score) }} go to BingX (the engine opens from its own threshold). Orders queue by score (then RR):
+            Signals go to BingX from the engine's own score threshold (≥ {{ '%g'|format(st.min_score) }}) — every engine signal is eligible. Orders queue by score (then RR):
             when full, a higher-score signal replaces the lowest-score <em>unfilled</em> order; open positions are never replaced.
             "Not placed" rows (no margin / max trades / symbol busy / replaced) are retried every sync while the signal is waiting.</p>
             {% else %}
@@ -179,7 +190,7 @@
                     <p class="text-xs text-gray-500 mt-1">on signals sent to BingX {{ rsum(c.r_engine_placed) }}</p>
                 </div>
                 <div class="bg-dark-800 rounded-xl border border-dark-600 p-4">
-                    <p class="text-xs text-gray-500">R — BingX (after fees)</p>
+                    <p class="text-xs text-gray-500">R — BingX (after fees + funding)</p>
                     <p class="text-lg font-bold mt-1">{{ rsum(c.r_exchange) }}</p>
                     <p class="text-xs text-gray-500 mt-1">same trades: engine {{ rsum(c.r_both_engine) }} · BingX {{ rsum(c.r_both_exchange) }}</p>
                 </div>
@@ -243,7 +254,7 @@
                     </tbody>
                 </table>
             </div>
-            <p class="mt-4 text-xs text-gray-500">Engine R = the engine's own result for every signal (fill on touch, no fees). BingX R = exchange fill and exit prices, fees deducted, on the virtual balance's risk.
+            <p class="mt-4 text-xs text-gray-500">Engine R = the engine's own result for every signal (fill on touch, no fees). BingX R = exchange fill and exit prices, entry + exit fees deducted, funding (every 8h) added or deducted, on the virtual balance's risk.
             "Engine only": the engine counted a fill but the BingX order did not fill or was never sent. "BingX only": the exchange filled but the engine did not.</p>
             {% endif %}
             {% endif %}

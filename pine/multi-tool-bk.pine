@@ -1,5 +1,8 @@
 //@version=6
+// calc_bars_count: yalnız son 3000 mum hesaplanır. Ücretsiz planın hesaplama süresi sınırı yüzünden
+// (5000 mumun tamamında aşılıyordu). Hâlâ uyarı çıkarsa düşür (2000); PMH 15 dk ve altında görünmeyebilir.
 indicator("Multi-Tool [BK]", overlay = true,
+     calc_bars_count  = 3000,
      max_lines_count  = 500,
      max_boxes_count  = 500,
      max_labels_count = 500)
@@ -10,90 +13,168 @@ indicator("Multi-Tool [BK]", overlay = true,
 tz = "America/New_York"   // ICT killzone saatleri NY saatine göre
 
 grpGen    = "Genel"
-maxDays   = input.int(5, "Kaç günlük geçmiş gösterilsin", minval = 1, maxval = 30, group = grpGen)
-maxLevels = input.int(60, "Maks. takip edilen seviye sayısı", minval = 4, maxval = 250, group = grpGen)
+maxDays   = input.int(5, "Kaç günlük geçmiş gösterilsin", minval = 1, maxval = 30, group = grpGen, display = display.none)
+maxLevels = input.int(60, "Maks. takip edilen seviye sayısı", minval = 4, maxval = 250, group = grpGen, display = display.none)
 
 grpSweep    = "Likidite / Sweep"
 sweepMethod = input.string("Wick (gölge)", "Sweep yöntemi",
-     options = ["Wick (gölge)", "Close (kapanış)"], group = grpSweep)
-keepSwept   = input.bool(true,  "Sweep olan çizgiler kalsın", group = grpSweep)
-markSweep   = input.bool(true,  "Sweep noktasını işaretle",   group = grpSweep)
-dimSwept    = input.bool(true,  "Sweep olan çizgiyi soldur",  group = grpSweep)
+     options = ["Wick (gölge)", "Close (kapanış)"], group = grpSweep, display = display.none)
+keepSwept   = input.bool(true,  "Sweep olan çizgiler kalsın", group = grpSweep, display = display.none)
+markSweep   = input.bool(true,  "Sweep noktasını işaretle",   group = grpSweep, display = display.none)
+dotSwept    = input.bool(true,  "Sweep olan çizgiyi noktalı göster", group = grpSweep,
+     tooltip = "PDH/PDL, PWH/PWL, PMH/PML ve Monday High/Low çizgileri sweep olunca nokta nokta görünür. Killzone için ayrı ayar Killzones grubunda.", display = display.none)
+stopSwept   = input.bool(true,  "Sweep olunca çizgi uzamayı durdursun", group = grpSweep,
+     tooltip = "Açık: çizgi sweep mumunda biter. Kapalı: sweep olan çizgi de sağa uzamaya devam eder (noktalı ayarıyla).", display = display.none)
 
 // ============================================================
 //  KILLZONE TANIMLARI (NY saati - ICT standardı)
 // ============================================================
 grpKZ       = "Killzones"
-showKZLabel = input.bool(false, "İsim etiketlerini göster", group = grpKZ)
-showAsia    = input.bool(true, "Asia",     inline = "asia",  group = grpKZ)
-colAsia     = input.color(color.new(color.blue,   90), "", inline = "asia",  group = grpKZ)
-showLon     = input.bool(true, "London",   inline = "lon",   group = grpKZ)
-colLon      = input.color(color.new(color.red,    90), "", inline = "lon",   group = grpKZ)
-showAM      = input.bool(true, "NY AM",    inline = "am",    group = grpKZ)
-colAM       = input.color(color.new(color.green,  90), "", inline = "am",    group = grpKZ)
-showLunch   = input.bool(true, "NY Lunch", inline = "lunch", group = grpKZ)
-colLunch    = input.color(color.new(color.yellow, 90), "", inline = "lunch", group = grpKZ)
-showPM      = input.bool(true, "NY PM",    inline = "pm",    group = grpKZ)
-colPM       = input.color(color.new(color.purple, 90), "", inline = "pm",    group = grpKZ)
+showKZ      = input.bool(true,  "Killzone'ları göster (hepsi)", group = grpKZ,
+     tooltip = "Kapatınca bütün killzone kutuları ve çizgileri gizlenir; tek tek seçimler aşağıda.", display = display.none)
+showKZLabel = input.bool(false, "İsim etiketlerini göster", group = grpKZ, display = display.none)
+showKZBox   = input.bool(true,  "Kutuları göster", group = grpKZ,
+     tooltip = "Kapatınca killzone kutuları çizilmez; yalnız tepe / dip çizgileri kalır.", display = display.none)
+dotSweptKZ  = input.bool(true,  "Sweep olan çizgiyi noktalı göster", group = grpKZ,
+     tooltip = "Killzone tepe / dip çizgisi sweep olunca nokta nokta görünür. Diğer seviyeler için ayar Likidite / Sweep grubunda.", display = display.none)
+showAsia    = input.bool(true, "Asia",     inline = "asia",  group = grpKZ, display = display.none)
+colAsia     = input.color(color.new(color.blue,   90), "", inline = "asia",  group = grpKZ, display = display.none)
+showLon     = input.bool(true, "London",   inline = "lon",   group = grpKZ, display = display.none)
+colLon      = input.color(color.new(color.red,    90), "", inline = "lon",   group = grpKZ, display = display.none)
+showAM      = input.bool(true, "NY AM",    inline = "am",    group = grpKZ, display = display.none)
+colAM       = input.color(color.new(color.green,  90), "", inline = "am",    group = grpKZ, display = display.none)
+showLunch   = input.bool(true, "NY Lunch", inline = "lunch", group = grpKZ, display = display.none)
+colLunch    = input.color(color.new(color.yellow, 90), "", inline = "lunch", group = grpKZ, display = display.none)
+showPM      = input.bool(true, "NY PM",    inline = "pm",    group = grpKZ, display = display.none)
+colPM       = input.color(color.new(color.purple, 90), "", inline = "pm",    group = grpKZ, display = display.none)
 
 // ============================================================
 //  ÖNCEKİ GÜN HIGH/LOW (sadece 1 önceki gün)
 // ============================================================
 grpPD       = "Önceki Gün High/Low"
-showPDHL    = input.bool(true,  "Göster",                   group = grpPD)
-showPDLabel = input.bool(false, "İsim etiketlerini göster", group = grpPD)
-colPDH      = input.color(color.red,   "PDH rengi", inline = "pd", group = grpPD)
-colPDL      = input.color(color.green, "PDL rengi", inline = "pd", group = grpPD)
-pdWidth     = input.int(2, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpPD)
+showPDHL    = input.bool(true,  "Göster",                   group = grpPD, display = display.none)
+showPDLabel = input.bool(false, "İsim etiketlerini göster", group = grpPD, display = display.none)
+colPDH      = input.color(color.red,   "PDH rengi", inline = "pd", group = grpPD, display = display.none)
+colPDL      = input.color(color.green, "PDL rengi", inline = "pd", group = grpPD, display = display.none)
+pdWidth     = input.int(2, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpPD, display = display.none)
+
+// ============================================================
+//  PAZARTESİ HIGH/LOW (haftanın ilk işlem günü)
+// ============================================================
+grpMon      = "Pazartesi High/Low"
+showMon     = input.bool(true, "Göster",                   group = grpMon, display = display.none)
+showMonLbl  = input.bool(true, "Yazıyı göster",            group = grpMon, display = display.none)
+colMon      = input.color(color.red, "Renk",               group = grpMon, display = display.none)
+monWidth    = input.int(1, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpMon, display = display.none)
+
+// ============================================================
+//  ÖNCEKİ HAFTA HIGH/LOW (sadece 1 önceki hafta)
+// ============================================================
+grpPW       = "Önceki Hafta High/Low"
+showPWHL    = input.bool(true, "Göster",                   group = grpPW, display = display.none)
+showPWLabel = input.bool(true, "İsim etiketlerini göster", group = grpPW, display = display.none)
+colPW       = input.color(color.rgb(0, 0, 205), "Renk", group = grpPW, display = display.none)   // orta-koyu mavi
+pwWidth     = input.int(1, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpPW, display = display.none)
+
+// ============================================================
+//  ÖNCEKİ AY HIGH/LOW (sadece 1 önceki ay)
+// ============================================================
+grpPM       = "Önceki Ay High/Low"
+showPMHL    = input.bool(true, "Göster",                   group = grpPM, display = display.none)
+showPMLabel = input.bool(true, "İsim etiketlerini göster", group = grpPM, display = display.none)
+colPMHL     = input.color(color.purple, "Renk", group = grpPM, display = display.none)
+pmWidth     = input.int(1, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpPM, display = display.none)
+
+// ============================================================
+//  MIDNIGHT OPEN (NY 00:00 açılışı = True Day Open)
+// ============================================================
+grpMO       = "Midnight Open (NY 00:00)"
+showMO      = input.bool(true, "Göster", group = grpMO,
+     tooltip = "Günün NY 00:00 açılış fiyatı. Bias bearish iken bu çizginin ÜSTÜ (premium) sell, bias bullish iken ALTI (discount) buy aranacak bölgedir. Tek başına sinyal değil. 1 saat ve altında görünür.", display = display.none)
+showMOLbl   = input.bool(true, "Yazıyı göster", group = grpMO, display = display.none)
+colMO       = input.color(color.gray, "Renk", group = grpMO, display = display.none)
+moStyleStr  = input.string("Kesikli", "Çizgi stili", options = ["Düz", "Kesikli", "Noktalı"], group = grpMO, display = display.none)
+moWidth     = input.int(1, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpMO, display = display.none)
+
+// ============================================================
+//  IFVG (Inversion FVG)  --  (KAPALI: açmak için aşağıdaki yorumları kaldırın)
+// ============================================================
+// grpIFVG     = "IFVG"
+// showIFVG    = input.bool(true, "Göster", group = grpIFVG)
+// colIFVG     = input.color(color.new(color.gray, 75), "Kutu rengi", group = grpIFVG)
+// showIFVGLbl = input.bool(true, "IFVG yazısını göster", group = grpIFVG)
+// colIFVGLbl  = input.color(color.gray, "Yazı rengi", group = grpIFVG)
+// ifvgMinGap  = input.float(0.15, "Min. boşluk (ort. mum aralığının katı)", minval = 0.0, step = 0.05, group = grpIFVG,
+//      tooltip = "Son 20 mumun ortalama aralığına göre; küçük boşluklar gürültü sayılır (TradeRadar motoruyla aynı 0.15)")
+// maxIFVG     = input.int(5, "Maks. aktif IFVG adedi", minval = 1, maxval = 50, group = grpIFVG)
+// ifvgMaxDist = input.int(10, "Maks. FVG → inversion arası (mum)", minval = 1, maxval = 500, group = grpIFVG,
+//      tooltip = "FVG oluştuktan sonra en geç bu kadar mum içinde ters dönmezse IFVG sayılmaz (uzak, eski FVG'lerin sonradan kırılması gösterilmez).")
+// ifvgMinBody = input.float(0.5, "Min. kırılım mumu gövdesi (ort. aralığın katı)", minval = 0.0, step = 0.1, group = grpIFVG,
+//      tooltip = "Inversion mumunun ters yöndeki gövdesi, önceki 20 mumun ortalama aralığının en az bu katı olmalı (displacement). 0 = kapalı. 1.0 = motordaki 'güçlü CISD' ölçüsü. Zayıf kırılımda FVG beklemeye devam eder; süre içinde güçlü bir kapanış gelirse IFVG olur.")
+// ifvgLiq     = input.bool(true, "Likidite filtresi (önce swing süpürülmüş olmalı)", group = grpIFVG,
+//      tooltip = "Destek IFVG'si (düşüş FVG'sinin üstünde kapanış) için önce bir swing dip, direnç IFVG'si için bir swing tepe süpürülmüş olmalı: süpürme FVG'den en fazla 'Likidite arama' mum önce ile inversion arasında. Süpürme yoksa FVG beklemeye devam eder.")
+// ifvgLiqLen  = input.int(5, "Likidite swing uzunluğu (her yanda mum)", minval = 2, maxval = 20, group = grpIFVG)
+// ifvgLiqLook = input.int(20, "Likidite arama (FVG'den önce, mum)", minval = 0, maxval = 200, group = grpIFVG)
+// ifvgMaxAge  = input.int(100, "Maks. yaş (mum)", minval = 5, maxval = 2000, group = grpIFVG,
+//      tooltip = "Inversion'dan bu kadar mum geçen IFVG gösterilmez (grafiğin zaman diliminde). Örn. 15m'de 100 mum ≈ 1 gün.")
+
+// ============================================================
+//  MARKET YAPISI (major CHoCH / BOS)  --  (KAPALI: açmak için aşağıdaki yorumları kaldırın)
+// ============================================================
+// grpMS       = "Market Yapısı (CHoCH / BOS)"
+// showMS      = input.bool(true, "Göster", group = grpMS)
+// msLen       = input.int(20, "Swing uzunluğu (major)", minval = 3, maxval = 100, group = grpMS,
+//      tooltip = "Swing tepe/dip her iki yanında bu kadar mum ister. Büyüdükçe yalnız ana yapı kalır; iç (minör) kırılımlar görünmez.")
+// colMSBull   = input.color(color.green, "Yükseliş kırılımı", inline = "ms", group = grpMS)
+// colMSBear   = input.color(color.red,   "Düşüş kırılımı",    inline = "ms", group = grpMS)
+// msStyleStr  = input.string("Kesikli", "Çizgi stili", options = ["Düz", "Kesikli", "Noktalı"], group = grpMS)
+// maxMS       = input.int(10, "Maks. gösterilecek kırılım", minval = 1, maxval = 100, group = grpMS)
 
 // ============================================================
 //  EMA'LAR  -  EMA 50 turuncu, EMA 200 mavi
 // ============================================================
 grpEMA   = "EMA"
 emaMinTF = input.timeframe("5", "En düşük zaman dilimi", group = grpEMA,
-     tooltip = "EMA'lar yalnız bu zaman dilimi ve üstünde görünür. Örn. 1 saat seçilirse 15dk ve altında çizilmez.")
-showE20 = input.bool(true, "EMA 20",  inline = "e20", group = grpEMA)
-lenE20   = input.int(20,  "", inline = "e20", minval = 1, group = grpEMA)
-colE20   = input.color(color.aqua,    "", inline = "e20", group = grpEMA)
-showE50  = input.bool(true, "EMA 50",  inline = "e50", group = grpEMA)
-lenE50   = input.int(50,  "", inline = "e50", minval = 1, group = grpEMA)
-colE50   = input.color(color.orange,  "", inline = "e50", group = grpEMA)
-showE100 = input.bool(true, "EMA 100", inline = "e100", group = grpEMA)
-lenE100  = input.int(100, "", inline = "e100", minval = 1, group = grpEMA)
-colE100  = input.color(color.fuchsia, "", inline = "e100", group = grpEMA)
-showE200 = input.bool(true, "EMA 200", inline = "e200", group = grpEMA)
-lenE200  = input.int(200, "", inline = "e200", minval = 1, group = grpEMA)
-colE200  = input.color(color.blue,    "", inline = "e200", group = grpEMA)
+     tooltip = "EMA'lar yalnız bu zaman dilimi ve üstünde görünür. Örn. 1 saat seçilirse 15dk ve altında çizilmez.", display = display.none)
+showE20 = input.bool(true, "EMA 20",  inline = "e20", group = grpEMA, display = display.none)
+lenE20   = input.int(20,  "", inline = "e20", minval = 1, group = grpEMA, display = display.none)
+colE20   = input.color(color.aqua,    "", inline = "e20", group = grpEMA, display = display.none)
+showE50  = input.bool(true, "EMA 50",  inline = "e50", group = grpEMA, display = display.none)
+lenE50   = input.int(50,  "", inline = "e50", minval = 1, group = grpEMA, display = display.none)
+colE50   = input.color(color.orange,  "", inline = "e50", group = grpEMA, display = display.none)
+showE100 = input.bool(true, "EMA 100", inline = "e100", group = grpEMA, display = display.none)
+lenE100  = input.int(100, "", inline = "e100", minval = 1, group = grpEMA, display = display.none)
+colE100  = input.color(color.fuchsia, "", inline = "e100", group = grpEMA, display = display.none)
+showE200 = input.bool(true, "EMA 200", inline = "e200", group = grpEMA, display = display.none)
+lenE200  = input.int(200, "", inline = "e200", minval = 1, group = grpEMA, display = display.none)
+colE200  = input.color(color.blue,    "", inline = "e200", group = grpEMA, display = display.none)
 
 // ============================================================
-//  NWOG / NDOG
+//  SMT DIVERGENCE  -  korele parite grafikteki sembolden otomatik bulunur
 // ============================================================
-grpGap      = "NWOG / NDOG"
-showNDOG    = input.bool(true, "NDOG (Günlük açılış gap)", group = grpGap)
-colNDOG     = input.color(color.new(color.green, 80), "NDOG rengi", group = grpGap)
-maxNDOG     = input.int(3, "Maks. NDOG adedi", minval = 1, maxval = 50, group = grpGap)
-showNWOG    = input.bool(true, "NWOG (Haftalık açılış gap)", group = grpGap)
-colNWOG     = input.color(color.new(color.yellow, 80), "NWOG rengi", group = grpGap)
-maxNWOG     = input.int(3, "Maks. NWOG adedi", minval = 1, maxval = 50, group = grpGap)
-showCE      = input.bool(true, "Orta çizgi (CE) göster", group = grpGap)
-colCE       = input.color(color.new(color.white, 40), "CE rengi", group = grpGap)
-showGapLbl  = input.bool(true, "Gap etiketlerini göster", group = grpGap)
-lblColNDOG  = input.color(color.green,  "NDOG yazı rengi", group = grpGap)
-lblColNWOG  = input.color(color.yellow, "NWOG yazı rengi", group = grpGap)
-
-// ============================================================
-//  SMT DIVERGENCE  --  (KAPALI: açmak için aşağıdaki yorumları kaldırın)
-// ============================================================
-// grpSMT        = "SMT Divergence"
-// showSMT       = input.bool(false, "SMT göster", group = grpSMT)
-// showBrokenSMT = input.bool(false, "Broken SMT'leri göster", group = grpSMT)
-// smtAuto       = input.bool(true,  "Korele sembolü otomatik bul", group = grpSMT)
-// smtManual     = input.symbol("XAGUSD", "Manuel karşılaştırma sembolü", group = grpSMT)
-// smtLen        = input.int(5, "Pivot uzunluğu", minval = 1, maxval = 50, group = grpSMT)
-// colSMTbear    = input.color(color.red,   "Bearish SMT (tepe) çizgi", group = grpSMT)
-// colSMTbull    = input.color(color.green, "Bullish SMT (dip) çizgi",  group = grpSMT)
-// smtWidth      = input.int(2, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpSMT)
-// maxSMT        = input.int(20, "Maks. SMT adedi", minval = 1, maxval = 100, group = grpSMT)
+//  Çiftler TradeRadar motoruyla aynı (exchange._SMT_PAIRS): EURUSD-GBPUSD, AUDUSD-NZDUSD,
+//  EURJPY-GBPJPY, AUDJPY-NZDJPY, USDJPY-USDCHF, EURCHF-GBPCHF, EURNZD-GBPNZD, EURCAD-GBPCAD,
+//  XAU-XAG, US100-US500, WTI-Brent, BTC-ETH; diğer bütün kripto -> BTC.
+//  Korele parite grafikteki BROKER'dan çekilir (aynı mum saatleri — kripto dışı için FOREX.com,
+//  kripto için BINGX önerilir). Endeks / petrol adları brokera göre değişir; bulunamazsa
+//  "Korele parite" kutusuna elle yazın.
+grpSMT        = "SMT Divergence"
+showSMT       = input.bool(true,  "SMT göster", group = grpSMT, display = display.none)
+smtManual     = input.string("", "Korele parite (boşsa otomatik)", group = grpSMT,
+     tooltip = "Örn. OANDA:XAGUSD ya da yalnız XAGUSD (borsa öneki yoksa grafikteki broker kullanılır). Boş bırakılırsa otomatik bulunur.", display = display.none)
+smtLenIn      = input.int(0, "Pivot uzunluğu (0 = otomatik)", minval = 0, maxval = 20, group = grpSMT,
+     tooltip = "Pivotun her yanındaki mum sayısı. Otomatik: 2. Pivot sağındaki mumlar kapanınca teyitlenir — uzunluk arttıkça SMT daha geç çizilir. Motor 15m'de 1 kullanıyor.", display = display.none)
+smtDXY        = input.bool(true, "USD'li FX'te DXY ile de karşılaştır", group = grpSMT,
+     tooltip = "EURUSD, GBPUSD gibi USD karşıt paritelerde DXY ters (EURUSD tepe ↔ DXY dip), USDJPY gibi USD baz paritelerde düz karşılaştırılır. DXY çizgileri kesikli.", display = display.none)
+dxySymIn      = input.string("TVC:DXY", "DXY sembolü", group = grpSMT, display = display.none)
+dxyMaxTF      = input.timeframe("60", "DXY en yüksek zaman dilimi", group = grpSMT,
+     tooltip = "DXY kendi seans saatleriyle gelir; 4H / 1D mum sınırları FX brokerınınkiyle uyuşmayabilir. Bu zaman diliminin üstünde DXY SMT'si aranmaz.", display = display.none)
+showBrokenSMT = input.bool(false, "Bozulan SMT'ler kalsın (soluk)", group = grpSMT,
+     tooltip = "Kapanış SMT'nin uç seviyesinin ötesine geçince SMT bozulur. Kapalı: silinir.", display = display.none)
+colSMTbear    = input.color(color.red,   "Bearish SMT (tepe)", inline = "smtc", group = grpSMT, display = display.none)
+colSMTbull    = input.color(color.green, "Bullish SMT (dip)",  inline = "smtc", group = grpSMT, display = display.none)
+smtWidth      = input.int(2, "Çizgi kalınlığı", minval = 1, maxval = 4, group = grpSMT, display = display.none)
+maxSMT        = input.int(20, "Maks. SMT adedi", minval = 1, maxval = 100, group = grpSMT, display = display.none)
 
 // ============================================================
 //  YARDIMCI: NY saatine göre verilen aralıkta mıyız?
@@ -111,52 +192,68 @@ useWick       = sweepMethod == "Wick (gölge)"
 kzAllowed     = timeframe.isintraday and timeframe.in_seconds() <= 900
 emaAllowed    = timeframe.in_seconds() >= timeframe.in_seconds(emaMinTF)
 pdAllowed     = timeframe.in_seconds() <= 86400
-gapAllowed    = timeframe.in_seconds() <= 3600
 transp        = color.new(color.white, 100)   // görünmez baloncuk
 
 // ============================================================
-//  OTOMATIK KORELE SEMBOL ÇÖZÜMÜ  --  (KAPALI: SMT ile birlikte açın)
+//  OTOMATIK KORELE SEMBOL ÇÖZÜMÜ
 // ============================================================
-// tkr = syminfo.ticker
-// string mate = na
-// string root = na
-//
-// if str.startswith(tkr, "XAUUSD")
-//     root := "XAUUSD", mate := "XAGUSD"
-// else if str.startswith(tkr, "XAGUSD")
-//     root := "XAGUSD", mate := "XAUUSD"
-// else if str.startswith(tkr, "EURUSD")
-//     root := "EURUSD", mate := "GBPUSD"
-// else if str.startswith(tkr, "GBPUSD")
-//     root := "GBPUSD", mate := "EURUSD"
-// else if str.startswith(tkr, "AUDUSD")
-//     root := "AUDUSD", mate := "NZDUSD"
-// else if str.startswith(tkr, "NZDUSD")
-//     root := "NZDUSD", mate := "AUDUSD"
-// else if str.startswith(tkr, "USDCAD")
-//     root := "USDCAD", mate := "USDCHF"
-// else if str.startswith(tkr, "USDCHF")
-//     root := "USDCHF", mate := "USDCAD"
-// else if str.startswith(tkr, "USDJPY")
-//     root := "USDJPY", mate := "USDCHF"
-// else if str.startswith(tkr, "NAS100")
-//     root := "NAS100", mate := "SPX500"
-// else if str.startswith(tkr, "SPX500")
-//     root := "SPX500", mate := "NAS100"
-// else if str.startswith(tkr, "US100")
-//     root := "US100", mate := "US500"
-// else if str.startswith(tkr, "US500")
-//     root := "US500", mate := "US100"
-// else if str.startswith(tkr, "US30")
-//     root := "US30", mate := "US500"
-// else if str.startswith(tkr, "BTCUSD")
-//     root := "BTCUSD", mate := "ETHUSD"
-// else if str.startswith(tkr, "ETHUSD")
-//     root := "ETHUSD", mate := "BTCUSD"
-//
-// suffix      = na(root) ? "" : str.substring(tkr, str.length(root))
-// autoSym     = na(mate) ? syminfo.tickerid : syminfo.prefix + ":" + mate + suffix
-// smtFinalSym = (smtAuto and not na(mate)) ? autoSym : smtManual
+// Broker adı -> korele ad. Sıra önemli: ad başı eşleşmesi (startswith) kullanılır, uzun ad
+// kısa adından ÖNCE gelmeli (SPX500 / SPX). Adın gerisi (".R", "USD" gibi sonek) korunur.
+// Endeks/petrol: OANDA NAS100USD-SPX500USD, WTICOUSD-BCOUSD · FOREX.com NSXUSD-SPXUSD ·
+// FXCM / TVC USOIL-UKOIL · Capital/BingX US100-US500 · ICMarkets/Alchemy USTEC-US500.
+// Bir çift: ad x ile başlıyorsa y, y ile başlıyorsa x (sonek korunur), yoksa na
+f_try(string tkr, string x, string y) =>
+    str.startswith(tkr, x) ? y + str.substring(tkr, str.length(x)) :
+         str.startswith(tkr, y) ? x + str.substring(tkr, str.length(y)) : string(na)
+
+// Dizi / döngü / := yok: sembol adı "simple" kalmalı. Aksi halde request.security DİNAMİK istek olur
+// ve TradingView hesaplama süresi sınırına takılır (SMT kapalıyken bile). Derleyici sembol sabitse
+// dinamik modu kendiliğinden kapatır.
+f_mateFromList(string tkr) =>
+    string m0 = f_try(tkr, "EURUSD", "GBPUSD")
+    string m1 = na(m0) ? f_try(tkr, "AUDUSD", "NZDUSD") : m0
+    string m2 = na(m1) ? f_try(tkr, "EURJPY", "GBPJPY") : m1
+    string m3 = na(m2) ? f_try(tkr, "AUDJPY", "NZDJPY") : m2
+    string m4 = na(m3) ? f_try(tkr, "USDJPY", "USDCHF") : m3
+    string m5 = na(m4) ? f_try(tkr, "EURCHF", "GBPCHF") : m4
+    string m6 = na(m5) ? f_try(tkr, "EURNZD", "GBPNZD") : m5
+    string m7 = na(m6) ? f_try(tkr, "EURCAD", "GBPCAD") : m6
+    string m8 = na(m7) ? f_try(tkr, "XAUUSD", "XAGUSD") : m7
+    string m9 = na(m8) ? f_try(tkr, "GOLD", "SILVER") : m8
+    string m10 = na(m9) ? f_try(tkr, "GC1!", "SI1!") : m9
+    string m11 = na(m10) ? f_try(tkr, "MGC1!", "SIL1!") : m10
+    string m12 = na(m11) ? f_try(tkr, "NAS100USD", "SPX500USD") : m11
+    string m13 = na(m12) ? f_try(tkr, "NAS100", "SPX500") : m12
+    string m14 = na(m13) ? f_try(tkr, "NSXUSD", "SPXUSD") : m13
+    string m15 = na(m14) ? f_try(tkr, "US100", "US500") : m14
+    string m16 = na(m15) ? f_try(tkr, "USTEC", "US500") : m15
+    string m17 = na(m16) ? f_try(tkr, "NQ1!", "ES1!") : m16
+    string m18 = na(m17) ? f_try(tkr, "MNQ1!", "MES1!") : m17
+    string m19 = na(m18) ? f_try(tkr, "NDX", "SPX") : m18
+    string m20 = na(m19) ? f_try(tkr, "WTICOUSD", "BCOUSD") : m19
+    string m21 = na(m20) ? f_try(tkr, "USOIL", "UKOIL") : m20
+    string m22 = na(m21) ? f_try(tkr, "XTIUSD", "XBRUSD") : m21
+    string m23 = na(m22) ? f_try(tkr, "SPOTCRUDE", "SPOTBRENT") : m22
+    string m24 = na(m23) ? f_try(tkr, "WTI", "BRENT") : m23
+    // US500 hem US100'ün hem USTEC'in eşi: tersinde ilk eşleşen (US100) kazanır
+    m24
+
+// Kripto: BTC -> ETH, diğer hepsi -> BTC; quote ve sonek korunur (SOLUSDT.P -> BTCUSDT.P)
+f_cryptoMate(string tkr, string base) =>
+    string mb = base == "BTC" ? "ETH" : "BTC"
+    int p = str.pos(tkr, base)
+    na(p) ? string(na) : mb + str.substring(tkr, p + str.length(base))
+
+string smtAutoMate = syminfo.type == "crypto" ? f_cryptoMate(syminfo.ticker, syminfo.basecurrency) : f_mateFromList(syminfo.ticker)
+string smtMateId   = smtManual != "" ? (str.contains(smtManual, ":") ? smtManual : syminfo.prefix + ":" + smtManual) :
+     na(smtAutoMate) ? string(na) : syminfo.prefix + ":" + smtAutoMate
+string smtMateName = na(smtMateId) ? string(na) : str.substring(smtMateId, str.pos(smtMateId, ":") + 1)
+smtLen             = smtLenIn > 0 ? smtLenIn : 2
+
+// DXY: yalnız USD'li spot FX, seçilen zaman dilimi ve altı. USD karşıt (EURUSD) -> ters
+bool smtFxUsd = syminfo.type == "forex" and (syminfo.basecurrency == "USD" or syminfo.currency == "USD")
+bool smtDxyOn = showSMT and smtDXY and smtFxUsd and timeframe.in_seconds() <= timeframe.in_seconds(dxyMaxTF)
+bool smtDxyInv = syminfo.currency == "USD"
 
 // ============================================================
 //  VERİ TİPLERİ
@@ -166,7 +263,8 @@ type KZ
     box   bx     = na
     line  hi     = na
     line  lo     = na
-    label lb     = na
+    label lb     = na    // üst çizginin etiketi
+    label lbLo   = na    // alt çizginin etiketi
     float h      = na
     float l      = na
 
@@ -177,20 +275,17 @@ type Level
     bool   isHigh = true
     bool   swept  = false
     color  col    = na
+    label  lb     = na    // killzone adı, çizginin sağ ucunda
 
-type Gap
-    box   bx  = na
-    line  ce  = na
-    label lb  = na
-    float mid = na
-
-// type SMT
-//     line  ln     = na
-//     label lb     = na
-//     float brk    = na
-//     bool  bear   = true
-//     bool  broken = false
-//     color col    = na
+type SMT
+    line  ln     = na
+    label lb     = na
+    float brk    = na     // bozulma seviyesi: iki pivotun uç olanı
+    bool  bear   = true
+    bool  broken = false
+    color col    = na
+    int   x1     = na     // referans pivot (sol uç)
+    int   x2     = na     // yeni pivot (sağ uç)
 
 var KZ kzAsia  = KZ.new()
 var KZ kzLon   = KZ.new()
@@ -199,118 +294,97 @@ var KZ kzLunch = KZ.new()
 var KZ kzPM    = KZ.new()
 
 var array<Level> levels = array.new<Level>()
-var array<Gap>   ndogs  = array.new<Gap>()
-var array<Gap>   nwogs  = array.new<Gap>()
-// var array<SMT>   smts   = array.new<SMT>()
+var array<SMT>   smts   = array.new<SMT>()
 
 // ============================================================
 //  Killzone seviyesini sweep-takibine ekle
 // ============================================================
-pushLevel(line ln, float p, bool isHigh, color col) =>
-    array.push(levels, Level.new(ln, na, p, isHigh, false, col))
+pushLevel(line ln, float p, bool isHigh, color col, label lb = na) =>
+    array.push(levels, Level.new(ln, na, p, isHigh, false, col, lb))
     if array.size(levels) > maxLevels
         Level old = array.shift(levels)
         if not na(old.ln)
             line.delete(old.ln)
         if not na(old.mk)
             label.delete(old.mk)
-
-// ============================================================
-//  Gap fonksiyonları
-// ============================================================
-addGap(array<Gap> arr, float a, float b, color col, bool ce, color ceCol, int maxN,
-     string txt, bool showLbl, color lblCol) =>
-    top = math.max(a, b)
-    bot = math.min(a, b)
-    mid = (top + bot) / 2
-    bx  = box.new(bar_index, top, bar_index, bot, border_color = na, bgcolor = col)
-    line ceLn = na
-    if ce
-        ceLn := line.new(bar_index, mid, bar_index, mid, color = ceCol, style = line.style_dashed, width = 1)
-    label lb = na
-    if showLbl
-        lb := label.new(bar_index, mid, txt, style = label.style_label_right,
-             color = transp, textcolor = lblCol, size = size.small)
-    array.push(arr, Gap.new(bx, ceLn, lb, mid))
-    if array.size(arr) > maxN
-        Gap old = array.shift(arr)
-        if not na(old.bx)
-            box.delete(old.bx)
-        if not na(old.ce)
-            line.delete(old.ce)
         if not na(old.lb)
             label.delete(old.lb)
 
-updGap(Gap g) =>
-    box.set_right(g.bx, bar_index)
-    if not na(g.ce)
-        line.set_x2(g.ce, bar_index)
-    if not na(g.lb)
-        label.set_xy(g.lb, bar_index, g.mid)
-
-extendGaps(array<Gap> arr, bool onlyLast) =>
-    n = array.size(arr)
-    if n > 0
-        if onlyLast
-            updGap(array.get(arr, n - 1))
+// ============================================================
+//  SMT ekle
+// ============================================================
+addSMT(int x1, float y1, int x2, float y2, color col, bool bear, string txt, string st) =>
+    // Aynı yöndeki eski SMT yenisiyle zaman olarak örtüşüyorsa (aynı referans pivot ya da yenisi
+    // eskisinin bitişinden önce başlıyor) eskisi silinir: aynı yapıda tek çizgi kalsın.
+    // Zincir devamı (yenisi eskisinin bittiği pivottan başlıyor) iki çizgi olarak kalır.
+    int k = 0
+    while k < array.size(smts)
+        SMT o = array.get(smts, k)
+        if o.bear == bear and x1 < o.x2
+            if not na(o.ln)
+                line.delete(o.ln)
+            if not na(o.lb)
+                label.delete(o.lb)
+            array.remove(smts, k)
         else
-            for g in arr
-                updGap(g)
-
-// ============================================================
-//  SMT ekle  --  (KAPALI: SMT ile birlikte açın)
-// ============================================================
-// addSMT(int x1, float y1, int x2, float y2, color col, bool bear, string txt, int maxN) =>
-//     ln = line.new(x1, y1, x2, y2, color = col, width = smtWidth)
-//     int   mx = int(math.round((x1 + x2) / 2))
-//     float my = bear ? math.max(y1, y2) : math.min(y1, y2)
-//     lb = label.new(mx, my, txt, style = bear ? label.style_label_down : label.style_label_up,
-//          color = transp, textcolor = col, size = size.tiny)
-//     array.push(smts, SMT.new(ln, lb, my, bear, false, col))
-//     if array.size(smts) > maxN
-//         SMT old = array.shift(smts)
-//         if not na(old.ln)
-//             line.delete(old.ln)
-//         if not na(old.lb)
-//             label.delete(old.lb)
+            k += 1
+    ln = line.new(x1, y1, x2, y2, color = col, width = smtWidth, style = st)
+    int   mx = int(math.round((x1 + x2) / 2))
+    float my = bear ? math.max(y1, y2) : math.min(y1, y2)
+    lb = label.new(mx, my, txt, style = bear ? label.style_label_down : label.style_label_up,
+         color = transp, textcolor = col, size = size.tiny)
+    array.push(smts, SMT.new(ln, lb, my, bear, false, col, x1, x2))
+    if array.size(smts) > maxSMT
+        SMT old = array.shift(smts)
+        if not na(old.ln)
+            line.delete(old.ln)
+        if not na(old.lb)
+            label.delete(old.lb)
 
 // ============================================================
 //  KILLZONE MOTORU
 // ============================================================
 drawKZ(KZ k, bool enabled, bool isIn, color col, string name) =>
     lineCol = color.new(col, 60)
-    if enabled and withinHistory and kzAllowed
+    if showKZ and enabled and withinHistory and kzAllowed
         if isIn and not k.active
             k.active := true
             k.h := high
             k.l := low
-            k.bx := box.new(bar_index, high, bar_index, low, border_color = na, bgcolor = col)
+            if showKZBox
+                k.bx := box.new(bar_index, high, bar_index, low, border_color = na, bgcolor = col)
             k.hi := line.new(bar_index, high, bar_index, high, color = lineCol, width = 1)
             k.lo := line.new(bar_index, low,  bar_index, low,  color = lineCol, width = 1)
             if showKZLabel
-                k.lb := label.new(bar_index, high, name,
-                     style = label.style_label_right, color = transp,
+                // Etiketler sağa uzayan tepe / dip çizgisinin sağ ucunda, çizgiyle birlikte kayar
+                k.lb   := label.new(bar_index, high, name, style = label.style_label_left, color = transp,
+                     textcolor = color.new(col, 0), size = size.small)
+                k.lbLo := label.new(bar_index, low,  name, style = label.style_label_left, color = transp,
                      textcolor = color.new(col, 0), size = size.small)
         else if isIn and k.active
             k.h := math.max(k.h, high)
             k.l := math.min(k.l, low)
-            box.set_right(k.bx, bar_index)
-            box.set_top(k.bx, k.h)
-            box.set_bottom(k.bx, k.l)
+            if not na(k.bx)
+                box.set_right(k.bx, bar_index)
+                box.set_top(k.bx, k.h)
+                box.set_bottom(k.bx, k.l)
             line.set_xy2(k.hi, bar_index, k.h)
             line.set_y1(k.hi, k.h)
             line.set_xy2(k.lo, bar_index, k.l)
             line.set_y1(k.lo, k.l)
             if not na(k.lb)
-                label.set_xy(k.lb, line.get_x1(k.hi), k.h)
+                label.set_xy(k.lb, bar_index, k.h)
+            if not na(k.lbLo)
+                label.set_xy(k.lbLo, bar_index, k.l)
         else if not isIn and k.active
             k.active := false
-            pushLevel(k.hi, k.h, true,  lineCol)
-            pushLevel(k.lo, k.l, false, lineCol)
+            pushLevel(k.hi, k.h, true,  lineCol, k.lb)
+            pushLevel(k.lo, k.l, false, lineCol, k.lbLo)
             k.bx := na
             k.hi := na
             k.lo := na
             k.lb := na
+            k.lbLo := na
     k
 
 // ============================================================
@@ -335,18 +409,26 @@ while i < array.size(levels)
         if sweep
             lv.swept := true
             line.set_x2(lv.ln, bar_index)
-            if dimSwept
-                line.set_color(lv.ln, color.new(lv.col, 50))
+            if dotSweptKZ
                 line.set_style(lv.ln, line.style_dotted)
+            if not na(lv.lb)
+                label.set_xy(lv.lb, bar_index, lv.price)
             if keepSwept == false
                 line.delete(lv.ln)
+                label.delete(lv.lb)
             else if markSweep
                 lv.mk := label.new(bar_index, lv.price, "✕",
                      style     = lv.isHigh ? label.style_label_down : label.style_label_up,
                      color     = color.new(lv.col, 30),
                      textcolor = color.white, size = size.tiny)
-        else
+        else if barstate.islast   // uzatma yalnız son mumda: geçmiş mumlarda çizim güncellemesi hesap süresini yiyor
             line.set_x2(lv.ln, bar_index)
+            if not na(lv.lb)
+                label.set_xy(lv.lb, bar_index, lv.price)
+    else if not stopSwept and keepSwept and barstate.islast
+        line.set_x2(lv.ln, bar_index)
+        if not na(lv.lb)
+            label.set_xy(lv.lb, bar_index, lv.price)
     i += 1
 
 // ============================================================
@@ -357,6 +439,9 @@ while i < array.size(levels)
 // ============================================================
 t        = time("D")
 isNewDay = na(t[1]) ? false : (t != t[1])
+
+// Yalnız tam görülmüş dönem çizilir (ilk yüklenen yarım dönem sayılmaz)
+var bool  dpSeen = false
 
 var float curHigh    = na
 var int   curHighBar = na
@@ -376,7 +461,7 @@ var bool  pdlSwept = false
 
 if isNewDay
     // Önceki günü kapat: takip edilen ekstremleri PDH/PDL'ye çevir
-    if showPDHL and pdAllowed and not na(curHigh) and not na(curLow) and withinHistory
+    if showPDHL and pdAllowed and dpSeen and not na(curHigh) and not na(curLow) and withinHistory
         if not na(pdhLine)
             line.delete(pdhLine)
         if not na(pdlLine)
@@ -402,6 +487,7 @@ if isNewDay
                  color = transp, textcolor = colPDH, size = size.tiny)
             pdlLbl := label.new(bar_index, curLow,  "PDL", style = label.style_label_left,
                  color = transp, textcolor = colPDL, size = size.tiny)
+    dpSeen := true
     // Yeni günü başlat
     curHigh    := high
     curHighBar := bar_index
@@ -421,16 +507,21 @@ if showPDHL and pdAllowed and not na(pdhLine)
         if sw
             pdhSwept := true
             line.set_x2(pdhLine, bar_index)
-            if dimSwept
-                line.set_color(pdhLine, color.new(colPDH, 50))
+            if not na(pdhLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(pdhLbl, bar_index, pdhPrice)
+            if dotSwept
                 line.set_style(pdhLine, line.style_dotted)
             if markSweep
                 pdhMark := label.new(bar_index, pdhPrice, "✕", style = label.style_label_down,
                      color = color.new(colPDH, 30), textcolor = color.white, size = size.tiny)
-        else
+        else if barstate.islast
             line.set_x2(pdhLine, bar_index)
             if not na(pdhLbl)
                 label.set_xy(pdhLbl, bar_index, pdhPrice)
+    else if not stopSwept and barstate.islast
+        line.set_x2(pdhLine, bar_index)
+        if not na(pdhLbl)
+            label.set_xy(pdhLbl, bar_index, pdhPrice)
 
 if showPDHL and pdAllowed and not na(pdlLine)
     if not pdlSwept
@@ -438,110 +529,670 @@ if showPDHL and pdAllowed and not na(pdlLine)
         if sw
             pdlSwept := true
             line.set_x2(pdlLine, bar_index)
-            if dimSwept
-                line.set_color(pdlLine, color.new(colPDL, 50))
+            if not na(pdlLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(pdlLbl, bar_index, pdlPrice)
+            if dotSwept
                 line.set_style(pdlLine, line.style_dotted)
             if markSweep
                 pdlMark := label.new(bar_index, pdlPrice, "✕", style = label.style_label_up,
                      color = color.new(colPDL, 30), textcolor = color.white, size = size.tiny)
-        else
+        else if barstate.islast
             line.set_x2(pdlLine, bar_index)
             if not na(pdlLbl)
                 label.set_xy(pdlLbl, bar_index, pdlPrice)
+    else if not stopSwept and barstate.islast
+        line.set_x2(pdlLine, bar_index)
+        if not na(pdlLbl)
+            label.set_xy(pdlLbl, bar_index, pdlPrice)
 
 // ============================================================
-//  NWOG / NDOG  (Sadece 1H ve altı zaman dilimlerinde çalışır)
-//  - NDOG: Pazartesi (yeni hafta) çizilmez, çünkü NWOG ile aynı yerde olur
-//  - Tarih etiketi: işlem gününün ORTASINA (+12s) denk gelen zaman,
-//    sembolün borsa saat diliminde formatlanır. Böylece günlük mum
-//    bir önceki akşam açılsa bile tarih doğru güne yazılır.
+//  YENİ HAFTA (PWH/PWL ve Pazartesi High/Low kullanır)
 // ============================================================
-[dClose1, dOpen] = request.security(syminfo.tickerid, "D", [close[1], open],
-     lookahead = barmerge.lookahead_on)
-[wClose1, wOpen] = request.security(syminfo.tickerid, "W", [close[1], open],
-     lookahead = barmerge.lookahead_on)
-
 tw         = time("W")
 isNewWeek  = na(tw[1]) ? false : (tw != tw[1])
 
-halfDay = 43200000   // 12 saat (ms) - işlem gününün ortasına kaydırma
-
-if isNewDay and not isNewWeek and showNDOG and gapAllowed and not na(dClose1) and not na(dOpen) and withinHistory
-    ndogTxt = str.format_time(t + halfDay, "dd.MM", syminfo.timezone) + " | NDOG"
-    addGap(ndogs, dClose1, dOpen, colNDOG, showCE, colCE, maxNDOG, ndogTxt, showGapLbl, lblColNDOG)
-
-if isNewWeek and showNWOG and gapAllowed and not na(wClose1) and not na(wOpen)
-    wEnd    = tw + 5 * 86400000
-    nwogTxt = str.format_time(tw + halfDay, "dd.MM", syminfo.timezone) + " - " + str.format_time(wEnd + halfDay, "dd.MM", syminfo.timezone) + " | NWOG"
-    addGap(nwogs, wClose1, wOpen, colNWOG, showCE, colCE, maxNWOG, nwogTxt, showGapLbl, lblColNWOG)
-
-extendGaps(ndogs, true)
-extendGaps(nwogs, true)
+// Yalnız tam görülmüş dönem çizilir (ilk yüklenen yarım dönem sayılmaz)
+var bool  wpSeen = false
 
 // ============================================================
-//  SMT DIVERGENCE  --  (KAPALI: açmak için aşağıdaki yorumları kaldırın)
+//  ÖNCEKİ HAFTA HIGH/LOW
+//  Hafta içinde high/low ve oluştukları bar takip edilir;
+//  yeni haftada çizgi, ekstremin oluştuğu bardan (iğneden) sağa çizilir.
+//  Sweep olunca çizgi orada biter ("uzamayı durdursun" ayarı; PDH/PDL ile aynı kurallar).
+//  (Sadece 1D ve altı zaman dilimlerinde çalışır)
 // ============================================================
-// compHigh = request.security(smtFinalSym, timeframe.period, high)
-// compLow  = request.security(smtFinalSym, timeframe.period, low)
-// smtName  = request.security(smtFinalSym, timeframe.period, syminfo.ticker)
-//
-// phVal = ta.pivothigh(high, smtLen, smtLen)
-// plVal = ta.pivotlow(low,  smtLen, smtLen)
-//
-// var float lastPH     = na
-// var float lastCompPH = na
-// var int   lastPHbar  = na
-// var float lastPL     = na
-// var float lastCompPL = na
-// var int   lastPLbar  = na
-//
-// if showSMT
-//     if not na(phVal)
-//         curBar  = bar_index - smtLen
-//         curComp = compHigh[smtLen]
-//         if not na(lastPH) and not na(lastCompPH) and not na(curComp)
-//             diffP = phVal   - lastPH
-//             diffC = curComp - lastCompPH
-//             if (diffP > 0 and diffC < 0) or (diffP < 0 and diffC > 0)
-//                 addSMT(lastPHbar, lastPH, curBar, phVal, colSMTbear, true, "SMT - " + smtName, maxSMT)
-//         lastPH     := phVal
-//         lastCompPH := curComp
-//         lastPHbar  := curBar
-//     if not na(plVal)
-//         curBar  = bar_index - smtLen
-//         curComp = compLow[smtLen]
-//         if not na(lastPL) and not na(lastCompPL) and not na(curComp)
-//             diffP = plVal   - lastPL
-//             diffC = curComp - lastCompPL
-//             if (diffP > 0 and diffC < 0) or (diffP < 0 and diffC > 0)
-//                 addSMT(lastPLbar, lastPL, curBar, plVal, colSMTbull, false, "SMT - " + smtName, maxSMT)
-//         lastPL     := plVal
-//         lastCompPL := curComp
-//         lastPLbar  := curBar
-//
-//     int j = 0
-//     while j < array.size(smts)
-//         SMT s = array.get(smts, j)
-//         bool removed = false
-//         if not s.broken
-//             bool brk = s.bear ? close > s.brk : close < s.brk
-//             if brk
-//                 s.broken := true
-//                 if showBrokenSMT
-//                     if not na(s.ln)
-//                         line.set_style(s.ln, line.style_dotted)
-//                         line.set_color(s.ln, color.new(s.col, 70))
-//                     if not na(s.lb)
-//                         label.set_textcolor(s.lb, color.new(s.col, 70))
+var float wkHigh    = na
+var int   wkHighBar = na
+var float wkLow     = na
+var int   wkLowBar  = na
+
+var line  pwhLine  = na
+var line  pwlLine  = na
+var label pwhLbl   = na
+var label pwlLbl   = na
+var label pwhMark  = na
+var label pwlMark  = na
+var float pwhPrice = na
+var float pwlPrice = na
+var bool  pwhSwept = false
+var bool  pwlSwept = false
+
+if isNewWeek
+    // Önceki haftayı kapat: takip edilen ekstremleri PWH/PWL'ye çevir
+    if showPWHL and pdAllowed and wpSeen and not na(wkHigh) and not na(wkLow)
+        line.delete(pwhLine)
+        line.delete(pwlLine)
+        label.delete(pwhLbl)
+        label.delete(pwlLbl)
+        label.delete(pwhMark)
+        label.delete(pwlMark)
+        pwhLbl   := na
+        pwlLbl   := na
+        pwhMark  := na
+        pwlMark  := na
+        pwhPrice := wkHigh
+        pwlPrice := wkLow
+        pwhSwept := false
+        pwlSwept := false
+        pwhLine := line.new(wkHighBar, wkHigh, bar_index, wkHigh, color = colPW, width = pwWidth)
+        pwlLine := line.new(wkLowBar,  wkLow,  bar_index, wkLow,  color = colPW, width = pwWidth)
+        if showPWLabel
+            pwhLbl := label.new(bar_index, wkHigh, "PWH", style = label.style_label_left,
+                 color = transp, textcolor = colPW, size = size.small)
+            pwlLbl := label.new(bar_index, wkLow,  "PWL", style = label.style_label_left,
+                 color = transp, textcolor = colPW, size = size.small)
+    wpSeen := true
+    // Yeni haftayı başlat
+    wkHigh    := high
+    wkHighBar := bar_index
+    wkLow     := low
+    wkLowBar  := bar_index
+else
+    if na(wkHigh) or high > wkHigh
+        wkHigh    := high
+        wkHighBar := bar_index
+    if na(wkLow) or low < wkLow
+        wkLow    := low
+        wkLowBar := bar_index
+
+if showPWHL and pdAllowed and not na(pwhLine)
+    if not pwhSwept
+        bool sw = useWick ? high >= pwhPrice : close > pwhPrice
+        if sw
+            pwhSwept := true
+            line.set_x2(pwhLine, bar_index)
+            if not na(pwhLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(pwhLbl, bar_index, pwhPrice)
+            if dotSwept
+                line.set_style(pwhLine, line.style_dotted)
+            if markSweep
+                pwhMark := label.new(bar_index, pwhPrice, "✕", style = label.style_label_down,
+                     color = color.new(colPW, 30), textcolor = color.white, size = size.tiny)
+        else if barstate.islast
+            line.set_x2(pwhLine, bar_index)
+            if not na(pwhLbl)
+                label.set_xy(pwhLbl, bar_index, pwhPrice)
+    else if not stopSwept and barstate.islast
+        line.set_x2(pwhLine, bar_index)
+        if not na(pwhLbl)
+            label.set_xy(pwhLbl, bar_index, pwhPrice)
+
+if showPWHL and pdAllowed and not na(pwlLine)
+    if not pwlSwept
+        bool sw = useWick ? low <= pwlPrice : close < pwlPrice
+        if sw
+            pwlSwept := true
+            line.set_x2(pwlLine, bar_index)
+            if not na(pwlLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(pwlLbl, bar_index, pwlPrice)
+            if dotSwept
+                line.set_style(pwlLine, line.style_dotted)
+            if markSweep
+                pwlMark := label.new(bar_index, pwlPrice, "✕", style = label.style_label_up,
+                     color = color.new(colPW, 30), textcolor = color.white, size = size.tiny)
+        else if barstate.islast
+            line.set_x2(pwlLine, bar_index)
+            if not na(pwlLbl)
+                label.set_xy(pwlLbl, bar_index, pwlPrice)
+    else if not stopSwept and barstate.islast
+        line.set_x2(pwlLine, bar_index)
+        if not na(pwlLbl)
+            label.set_xy(pwlLbl, bar_index, pwlPrice)
+
+// ============================================================
+//  ÖNCEKİ AY HIGH/LOW
+//  Ay içinde high/low ve oluştukları bar takip edilir;
+//  yeni ayda çizgi, ekstremin oluştuğu bardan (iğneden) sağa çizilir.
+//  Sweep olunca çizgi orada biter ("uzamayı durdursun" ayarı; PDH/PDL ile aynı kurallar).
+//  (Sadece 1D ve altı zaman dilimlerinde çalışır)
+// ============================================================
+tm         = time("M")
+isNewMonth = na(tm[1]) ? false : (tm != tm[1])
+
+// Yalnız tam görülmüş dönem çizilir (ilk yüklenen yarım dönem sayılmaz)
+var bool  mpSeen = false
+
+var float mnHigh    = na
+var int   mnHighBar = na
+var float mnLow     = na
+var int   mnLowBar  = na
+
+var line  pmhLine  = na
+var line  pmlLine  = na
+var label pmhLbl   = na
+var label pmlLbl   = na
+var label pmhMark  = na
+var label pmlMark  = na
+var float pmhPrice = na
+var float pmlPrice = na
+var bool  pmhSwept = false
+var bool  pmlSwept = false
+
+if isNewMonth
+    // Önceki ayı kapat: takip edilen ekstremleri PMH/PML'ye çevir
+    if showPMHL and pdAllowed and mpSeen and not na(mnHigh) and not na(mnLow)
+        line.delete(pmhLine)
+        line.delete(pmlLine)
+        label.delete(pmhLbl)
+        label.delete(pmlLbl)
+        label.delete(pmhMark)
+        label.delete(pmlMark)
+        pmhLbl   := na
+        pmlLbl   := na
+        pmhMark  := na
+        pmlMark  := na
+        pmhPrice := mnHigh
+        pmlPrice := mnLow
+        pmhSwept := false
+        pmlSwept := false
+        pmhLine := line.new(mnHighBar, mnHigh, bar_index, mnHigh, color = colPMHL, width = pmWidth)
+        pmlLine := line.new(mnLowBar,  mnLow,  bar_index, mnLow,  color = colPMHL, width = pmWidth)
+        if showPMLabel
+            pmhLbl := label.new(bar_index, mnHigh, "PMH", style = label.style_label_left,
+                 color = transp, textcolor = colPMHL, size = size.small)
+            pmlLbl := label.new(bar_index, mnLow,  "PML", style = label.style_label_left,
+                 color = transp, textcolor = colPMHL, size = size.small)
+    mpSeen := true
+    // Yeni ayı başlat
+    mnHigh    := high
+    mnHighBar := bar_index
+    mnLow     := low
+    mnLowBar  := bar_index
+else
+    if na(mnHigh) or high > mnHigh
+        mnHigh    := high
+        mnHighBar := bar_index
+    if na(mnLow) or low < mnLow
+        mnLow    := low
+        mnLowBar := bar_index
+
+if showPMHL and pdAllowed and not na(pmhLine)
+    if not pmhSwept
+        bool sw = useWick ? high >= pmhPrice : close > pmhPrice
+        if sw
+            pmhSwept := true
+            line.set_x2(pmhLine, bar_index)
+            if not na(pmhLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(pmhLbl, bar_index, pmhPrice)
+            if dotSwept
+                line.set_style(pmhLine, line.style_dotted)
+            if markSweep
+                pmhMark := label.new(bar_index, pmhPrice, "✕", style = label.style_label_down,
+                     color = color.new(colPMHL, 30), textcolor = color.white, size = size.tiny)
+        else if barstate.islast
+            line.set_x2(pmhLine, bar_index)
+            if not na(pmhLbl)
+                label.set_xy(pmhLbl, bar_index, pmhPrice)
+    else if not stopSwept and barstate.islast
+        line.set_x2(pmhLine, bar_index)
+        if not na(pmhLbl)
+            label.set_xy(pmhLbl, bar_index, pmhPrice)
+
+if showPMHL and pdAllowed and not na(pmlLine)
+    if not pmlSwept
+        bool sw = useWick ? low <= pmlPrice : close < pmlPrice
+        if sw
+            pmlSwept := true
+            line.set_x2(pmlLine, bar_index)
+            if not na(pmlLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(pmlLbl, bar_index, pmlPrice)
+            if dotSwept
+                line.set_style(pmlLine, line.style_dotted)
+            if markSweep
+                pmlMark := label.new(bar_index, pmlPrice, "✕", style = label.style_label_up,
+                     color = color.new(colPMHL, 30), textcolor = color.white, size = size.tiny)
+        else if barstate.islast
+            line.set_x2(pmlLine, bar_index)
+            if not na(pmlLbl)
+                label.set_xy(pmlLbl, bar_index, pmlPrice)
+    else if not stopSwept and barstate.islast
+        line.set_x2(pmlLine, bar_index)
+        if not na(pmlLbl)
+            label.set_xy(pmlLbl, bar_index, pmlPrice)
+
+// ============================================================
+//  MIDNIGHT OPEN (NY 00:00 = True Day Open)
+//  - NY takvim gününün ilk mumunun açılışından yatay çizgi, son bara kadar uzar.
+//  - Yeni NY gününde eskisi silinir (yalnız bugünün açılışı görünür).
+//  - Sweep takibi yok: bir referans çizgisidir (premium / discount sınırı).
+//  (Sadece 1 saat ve altı zaman dilimlerinde çalışır)
+// ============================================================
+moAllowed    = timeframe.isintraday and timeframe.in_seconds() <= 3600
+moStyle      = moStyleStr == "Düz" ? line.style_solid : moStyleStr == "Noktalı" ? line.style_dotted : line.style_dashed
+nyDay        = dayofmonth(time, tz)
+isNYMidnight = not na(nyDay[1]) and nyDay != nyDay[1]
+
+var line  moLine  = na
+var label moLbl   = na
+var float moPrice = na
+
+if showMO and moAllowed
+    if isNYMidnight
+        line.delete(moLine)
+        label.delete(moLbl)
+        moLbl   := na
+        moPrice := open
+        moLine  := line.new(bar_index, open, bar_index, open, color = colMO, width = moWidth, style = moStyle)
+        if showMOLbl
+            moLbl := label.new(bar_index, open, "Midnight Open", style = label.style_label_left,
+                 color = transp, textcolor = colMO, size = size.small)
+    if not na(moLine) and barstate.islast
+        line.set_x2(moLine, bar_index)
+        if not na(moLbl)
+            label.set_xy(moLbl, bar_index, moPrice)
+
+// ============================================================
+//  PAZARTESİ HIGH/LOW
+//  - Haftanın ilk işlem günü (yeni haftanın ilk günlük seansı) boyunca
+//    high/low takip edilir, çizgi ekstremin oluştuğu bardan başlar.
+//  - Gün bitince seviye sabitlenir, hafta sonuna kadar sağa uzar.
+//  - Pazartesi bittikten sonra sweep olursa çizgi orada biter ("uzamayı durdursun"; PDH/PDL ile
+//    aynı kurallar: noktalı / ✕ ayarları).
+//  - Yeni hafta başlayınca eski haftanın çizgileri silinir.
+//  (1D ve altı zaman dilimlerinde çalışır)
+// ============================================================
+var bool  monActive  = false
+var float monHigh    = na
+var float monLow     = na
+var line  monHLine   = na
+var line  monLLine   = na
+var label monHLbl    = na
+var label monLLbl    = na
+var label monHMark   = na
+var label monLMark   = na
+var bool  monHSwept  = false
+var bool  monLSwept  = false
+
+if showMon and pdAllowed
+    if isNewWeek
+        // Yeni hafta: eski çizgileri sil, Pazartesi takibini başlat
+        line.delete(monHLine)
+        line.delete(monLLine)
+        label.delete(monHLbl)
+        label.delete(monLLbl)
+        label.delete(monHMark)
+        label.delete(monLMark)
+        monHMark  := na
+        monLMark  := na
+        monHSwept := false
+        monLSwept := false
+        monActive := true
+        monHigh   := high
+        monLow    := low
+        monHLine  := line.new(bar_index, high, bar_index, high, color = colMon, width = monWidth)
+        monLLine  := line.new(bar_index, low,  bar_index, low,  color = colMon, width = monWidth)
+        if showMonLbl
+            monHLbl := label.new(bar_index, high, "Monday High", style = label.style_label_left,
+                 color = transp, textcolor = colMon, size = size.small)
+            monLLbl := label.new(bar_index, low,  "Monday Low",  style = label.style_label_left,
+                 color = transp, textcolor = colMon, size = size.small)
+    else if isNewDay
+        // Pazartesi bitti: seviyeler sabitlendi
+        monActive := false
+
+    if monActive and not isNewWeek
+        if high > monHigh
+            monHigh := high
+            line.set_xy1(monHLine, bar_index, high)
+        if low < monLow
+            monLow := low
+            line.set_xy1(monLLine, bar_index, low)
+
+    // Sweep (yalnız Pazartesi bittikten sonra): çizgi orada biter
+    if not monActive and not na(monHLine) and not monHSwept
+        if useWick ? high >= monHigh : close > monHigh
+            monHSwept := true
+            line.set_xy2(monHLine, bar_index, monHigh)
+            if not na(monHLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(monHLbl, bar_index, monHigh)
+            if dotSwept
+                line.set_style(monHLine, line.style_dotted)
+            if markSweep
+                monHMark := label.new(bar_index, monHigh, "✕", style = label.style_label_down,
+                     color = color.new(colMon, 30), textcolor = color.white, size = size.tiny)
+    if not monActive and not na(monLLine) and not monLSwept
+        if useWick ? low <= monLow : close < monLow
+            monLSwept := true
+            line.set_xy2(monLLine, bar_index, monLow)
+            if not na(monLLbl)   // yazı çizginin bittiği yerde kalsın
+                label.set_xy(monLLbl, bar_index, monLow)
+            if dotSwept
+                line.set_style(monLLine, line.style_dotted)
+            if markSweep
+                monLMark := label.new(bar_index, monLow, "✕", style = label.style_label_up,
+                     color = color.new(colMon, 30), textcolor = color.white, size = size.tiny)
+
+    // Sweep olmayan (ya da durdurma kapalıysa sweep olan) çizgiyi ve yazısını son bara kadar uzat
+    if barstate.islast and not na(monHLine) and (not monHSwept or not stopSwept)
+        line.set_xy2(monHLine, bar_index, monHigh)
+        if not na(monHLbl)
+            label.set_xy(monHLbl, bar_index, monHigh)
+    if barstate.islast and not na(monLLine) and (not monLSwept or not stopSwept)
+        line.set_xy2(monLLine, bar_index, monLow)
+        if not na(monLLbl)
+            label.set_xy(monLLbl, bar_index, monLow)
+
+// ============================================================
+//  IFVG (Inversion FVG)  --  (KAPALI: açmak için aşağıdaki yorumları kaldırın)
+//  - FVG: 3 mumluk boşluk (yükseliş: low > high[2], düşüş: high < low[2]),
+//    boşluk >= min. kat x son 20 mumun ortalama aralığı.
+//  - Inversion: yükseliş FVG'sinin ALTINDA kapanış (-> direnç IFVG),
+//    düşüş FVG'sinin ÜSTÜNDE kapanış (-> destek IFVG). O anda kutu çizilir.
+//    FVG'den en geç "Maks. FVG → inversion arası" mum içinde olmalı; daha
+//    uzak (eski) FVG'nin sonradan kırılması IFVG sayılmaz.
+//    Kırılım mumunun ters yöndeki gövdesi >= "Min. kırılım mumu gövdesi" x
+//    önceki 20 mumun ort. aralığı olmalı (displacement); zayıf kapanış sayılmaz.
+//  - Likidite filtresi: FVG'den "Likidite arama" mum önce ile inversion arasında
+//    alınmamış bir swing dip (destek IFVG) / tepe (direnç IFVG) süpürülmüş olmalı.
+//  - Aktif kaldıkça kutu sağa uzar. Fiyat IFVG'nin öbür tarafında kapanınca
+//    (geçersiz) ya da inversion'dan "Maks. yaş" kadar mum geçince kutu silinir.
+//    Dokunulan (tap) IFVG kalır. Yalnız kapanmış mumda değerlendirilir.
+// ============================================================
+// type FVGZone
+//     float top
+//     float bot
+//     int   left
+//     bool  bull       // FVG'nin ilk yönü (true = yükseliş FVG'si)
+//     bool  inverted
+//     box   bx
+//     int   invBar     // inversion mumu (yaş buradan sayılır)
+
+// var array<FVGZone> fvgZones = array.new<FVGZone>()
+// ifvgAvgRng = ta.sma(high - low, 20)
+
+// Likidite: alınmamış swing tepe/dipler; süpürüldükleri son mum
+// var array<float> liqHighs = array.new<float>()
+// var array<float> liqLows  = array.new<float>()
+// var int lastHighSweep = na
+// var int lastLowSweep  = na
+// liqPH = ta.pivothigh(high, ifvgLiqLen, ifvgLiqLen)
+// liqPL = ta.pivotlow(low, ifvgLiqLen, ifvgLiqLen)
+// if barstate.isconfirmed
+//     if not na(liqPH)
+//         array.push(liqHighs, liqPH)
+//     if not na(liqPL)
+//         array.push(liqLows, liqPL)
+//     int nH = array.size(liqHighs)
+//     if nH > 0
+//         for i = nH - 1 to 0
+//             if high > array.get(liqHighs, i)
+//                 lastHighSweep := bar_index
+//                 array.remove(liqHighs, i)
+//     int nL = array.size(liqLows)
+//     if nL > 0
+//         for i = nL - 1 to 0
+//             if low < array.get(liqLows, i)
+//                 lastLowSweep := bar_index
+//                 array.remove(liqLows, i)
+    // en fazla 50 seviye (en eskiler düşer)
+//     while array.size(liqHighs) > 50
+//         array.shift(liqHighs)
+//     while array.size(liqLows) > 50
+//         array.shift(liqLows)
+
+// if showIFVG and barstate.isconfirmed
+    // 1) Mevcut FVG / IFVG'leri güncelle
+//     int nZ = array.size(fvgZones)
+//     if nZ > 0
+//         for i = nZ - 1 to 0
+//             z = array.get(fvgZones, i)
+//             if not z.inverted
+                // Ters yönde gövde (yükseliş FVG'si için düşüş mumu) / önceki 20 mumun ort. aralığı
+//                 float invBody = z.bull ? open - close : close - open
+//                 bool strong = ifvgMinBody <= 0 or (not na(ifvgAvgRng[1]) and invBody >= ifvgMinBody * ifvgAvgRng[1])
+                // Direnç IFVG'si (yükseliş FVG'si aşağı kırıldı) için tepe, destek için dip süpürülmüş olmalı
+//                 int sweepBar = z.bull ? lastHighSweep : lastLowSweep
+//                 bool liqOk = not ifvgLiq or (not na(sweepBar) and sweepBar >= z.left - ifvgLiqLook)
+//                 bool inv = (z.bull ? close < z.bot : close > z.top) and strong and liqOk
+//                 if inv
+//                     z.inverted := true
+//                     z.invBar   := bar_index
+//                     z.bx := box.new(z.left, z.top, bar_index, z.bot, border_color = color.new(colIFVG, 100),
+//                          bgcolor = colIFVG, text = showIFVGLbl ? "IFVG" : "", text_color = colIFVGLbl,
+//                          text_size = size.small, text_halign = text.align_right, text_valign = text.align_center)
+//                 else if bar_index - z.left > ifvgMaxDist
+                    // FVG'den bu yana çok mum geçti: sonradan ters dönse de IFVG sayılmaz
+//                     array.remove(fvgZones, i)
+//             else
+                // Geçersiz: yükseliş FVG'sinden dönen IFVG (direnç) üstünde kapanış, düşüşten dönen
+                // (destek) altında kapanış. Ya da inversion'dan bu yana yaş sınırı aşıldı.
+//                 bool dead = z.bull ? close > z.top : close < z.bot
+//                 if dead or bar_index - z.invBar > ifvgMaxAge
+//                     box.delete(z.bx)
+//                     array.remove(fvgZones, i)
 //                 else
-//                     if not na(s.ln)
-//                         line.delete(s.ln)
-//                     if not na(s.lb)
-//                         label.delete(s.lb)
-//                     array.remove(smts, j)
-//                     removed := true
-//         if not removed
-//             j += 1
+//                     box.set_right(z.bx, bar_index)
+
+    // 2) Yeni FVG
+//     if bar_index >= 2 and not na(ifvgAvgRng)
+//         if low > high[2] and (low - high[2]) >= ifvgMinGap * ifvgAvgRng
+//             array.push(fvgZones, FVGZone.new(low, high[2], bar_index - 1, true, false, na))
+//         else if high < low[2] and (low[2] - high) >= ifvgMinGap * ifvgAvgRng
+//             array.push(fvgZones, FVGZone.new(low[2], high, bar_index - 1, false, false, na))
+
+    // 3) Sınırlar: en fazla maxIFVG aktif kutu, en fazla 100 bekleyen FVG (en eskiler düşer)
+//     int nAct = 0
+//     int nPend = 0
+//     int nZ2 = array.size(fvgZones)
+//     if nZ2 > 0
+//         for i = nZ2 - 1 to 0
+//             z = array.get(fvgZones, i)
+//             if z.inverted
+//                 nAct += 1
+//                 if nAct > maxIFVG
+//                     box.delete(z.bx)
+//                     array.remove(fvgZones, i)
+//             else
+//                 nPend += 1
+//                 if nPend > 100
+//                     array.remove(fvgZones, i)
+
+// ============================================================
+//  MARKET YAPISI -- major CHoCH / BOS  --  (KAPALI: açmak için aşağıdaki yorumları kaldırın)
+//  - Major swing: her iki yanında `msLen` mum olan pivot tepe/dip (iç / minör
+//    swing'ler bu uzunlukta pivot olmadığı için çizilmez).
+//  - Kırılım: kapanmış mum son major swing tepenin ÜSTÜNDE (dibin ALTINDA) kapanır.
+//    Yön değişiyorsa CHoCH, aynı yöndeyse BOS. Her swing bir kez kırılır.
+//  - Çizgi swing noktasından kırılım mumuna, yazı çizginin ortasında.
+// ============================================================
+// var float msHigh      = na
+// var int   msHighBar   = na
+// var bool  msHighBroken = true
+// var float msLow       = na
+// var int   msLowBar    = na
+// var bool  msLowBroken = true
+// var int   msTrend     = 0          // 1 yükseliş, -1 düşüş, 0 bilinmiyor
+// var array<line>  msLines  = array.new<line>()
+// var array<label> msLabels = array.new<label>()
+
+// msStyle = msStyleStr == "Düz" ? line.style_solid : msStyleStr == "Noktalı" ? line.style_dotted : line.style_dashed
+
+// msPH = ta.pivothigh(high, msLen, msLen)
+// msPL = ta.pivotlow(low,  msLen, msLen)
+
+// addMS(int x1, float y, bool bull, string txt) =>
+//     col = bull ? colMSBull : colMSBear
+//     ln  = line.new(x1, y, bar_index, y, color = col, width = 1, style = msStyle)
+//     mid = int(math.round((x1 + bar_index) / 2))
+//     lb  = label.new(mid, y, txt, style = bull ? label.style_label_down : label.style_label_up,
+//          color = color.new(color.white, 100), textcolor = col, size = size.small)
+//     array.push(msLines, ln)
+//     array.push(msLabels, lb)
+//     if array.size(msLines) > maxMS
+//         line.delete(array.shift(msLines))
+//         label.delete(array.shift(msLabels))
+
+// if showMS
+//     if not na(msPH)
+//         msHigh       := msPH
+//         msHighBar    := bar_index - msLen
+//         msHighBroken := false
+//     if not na(msPL)
+//         msLow        := msPL
+//         msLowBar     := bar_index - msLen
+//         msLowBroken  := false
+//     if barstate.isconfirmed
+//         if not msHighBroken and not na(msHigh) and close > msHigh
+//             addMS(msHighBar, msHigh, true, msTrend == -1 ? "CHoCH" : "BOS")
+//             msHighBroken := true
+//             msTrend      := 1
+//         if not msLowBroken and not na(msLow) and close < msLow
+//             addMS(msLowBar, msLow, false, msTrend == 1 ? "CHoCH" : "BOS")
+//             msLowBroken := true
+//             msTrend     := -1
+
+// ============================================================
+//  SMT DIVERGENCE
+// ============================================================
+//  Grafikteki sembolde pivot tepe (dip) teyitlenince korelenin aynı pencerede (pivot ± uzunluk)
+//  gördüğü en yüksek (en düşük) fiyat alınır ve bir önceki pivotla kıyaslanır: biri yeni tepe
+//  (HH) yaparken diğeri yapamıyorsa bearish SMT, biri yeni dip (LL) yaparken diğeri yapamıyorsa
+//  bullish SMT. Çizgi teyitten sonra çizilir — repaint yok. Ters korelede (EURUSD - DXY)
+//  korelenin fiyatı eksiyle çevrilir, kural aynı kalır.
+// SMT kapalıyken korele parite istenmez (grafiğin kendi sembolü: ek veri yüklenmez)
+[smtHi, smtLo] = request.security(showSMT and not na(smtMateId) ? smtMateId : syminfo.tickerid, timeframe.period, [high, low],
+     ignore_invalid_symbol = true)
+[dxyHi, dxyLo] = request.security(smtDxyOn ? dxySymIn : (showSMT and not na(smtMateId) ? smtMateId : syminfo.tickerid), timeframe.period, [high, low],
+     ignore_invalid_symbol = true)
+
+// Bu mumda teyitlenen pivotta SMT var mı (tepe = bearish, dip = bullish) + referans pivotun yeri.
+// Çizmez: aynı pivot çiftinde hem korele hem DXY SMT'si çıkarsa tek çizgi / tek yazı çizilsin diye.
+// Referans yalnız bir önceki pivot değil: geriye doğru, aradaki bütün pivotlardan yüksek (dipte
+// düşük) kalan önceki tepeler de denenir; yeni tepeden yüksek ilk tepede arama durur. Böylece
+// aradaki küçük tepeler asıl süpürülen tepeyi gölgelemez (US100 5m 11.12: 15:15 → 17:30).
+f_smtScan(float cHi, float cLo, bool on) =>
+    float ph = ta.pivothigh(high, smtLen, smtLen)
+    float pl = ta.pivotlow(low,  smtLen, smtLen)
+    float cH = ta.highest(cHi, 2 * smtLen + 1)
+    float cL = ta.lowest(cLo,  2 * smtLen + 1)
+    var array<float> hP = array.new<float>()   // önceki tepeler: fiyat, korelenin değeri, mum
+    var array<float> hC = array.new<float>()
+    var array<int>   hB = array.new<int>()
+    var array<float> lP = array.new<float>()
+    var array<float> lC = array.new<float>()
+    var array<int>   lB = array.new<int>()
+    bool  bear = false
+    bool  bull = false
+    int   hx1  = na
+    float hy1  = na
+    int   lx1  = na
+    float ly1  = na
+    if not na(ph)
+        int n = array.size(hP)
+        if on and not na(cH) and n > 0
+            float between = na   // aradaki pivotların en yükseği
+            for j = n - 1 to 0
+                float pj = array.get(hP, j)
+                if na(between) or pj > between
+                    float cj = array.get(hC, j)
+                    if not na(cj)
+                        float dP = ph - pj
+                        float dC = cH - cj
+                        if (dP > 0 and dC <= 0) or (dP <= 0 and dC > 0)
+                            bear := true
+                            hx1  := array.get(hB, j)
+                            hy1  := pj
+                            break
+                    between := pj
+                    if pj >= ph
+                        break
+        array.push(hP, ph)
+        array.push(hC, cH)
+        array.push(hB, bar_index - smtLen)
+        if array.size(hP) > 30
+            array.shift(hP)
+            array.shift(hC)
+            array.shift(hB)
+    if not na(pl)
+        int n = array.size(lP)
+        if on and not na(cL) and n > 0
+            float between = na   // aradaki pivotların en düşüğü
+            for j = n - 1 to 0
+                float pj = array.get(lP, j)
+                if na(between) or pj < between
+                    float cj = array.get(lC, j)
+                    if not na(cj)
+                        float dP = pl - pj
+                        float dC = cL - cj
+                        if (dP < 0 and dC >= 0) or (dP >= 0 and dC < 0)
+                            bull := true
+                            lx1  := array.get(lB, j)
+                            ly1  := pj
+                            break
+                    between := pj
+                    if pj <= pl
+                        break
+        array.push(lP, pl)
+        array.push(lC, cL)
+        array.push(lB, bar_index - smtLen)
+        if array.size(lP) > 30
+            array.shift(lP)
+            array.shift(lC)
+            array.shift(lB)
+    [bear, bull, hx1, hy1, lx1, ly1]
+
+[mBear, mBull, mHx, mHy, mLx, mLy] = f_smtScan(smtHi, smtLo, showSMT and not na(smtMateId))
+[dBear, dBull, dHx, dHy, dLx, dLy] = f_smtScan(smtDxyInv ? -dxyLo : dxyHi, smtDxyInv ? -dxyHi : dxyLo, smtDxyOn)
+
+// Kaynak adı: ikisi aynı pivotta -> "GBPUSD + DXY"; korele varsa çizgi düz, yalnız DXY ise kesikli
+f_smtSrc(bool m, bool d) =>
+    m and d ? smtMateName + " + DXY" : m ? smtMateName : "DXY"
+
+int smtPivBar = bar_index - smtLen
+if mBear or dBear
+    string src = f_smtSrc(mBear, dBear)
+    addSMT(mBear ? mHx : dHx, mBear ? mHy : dHy, smtPivBar, high[smtLen], colSMTbear, true, "SMT " + src,
+         mBear ? line.style_solid : line.style_dashed)
+if mBull or dBull
+    string src = f_smtSrc(mBull, dBull)
+    addSMT(mBull ? mLx : dLx, mBull ? mLy : dLy, smtPivBar, low[smtLen], colSMTbull, false, "SMT " + src,
+         mBull ? line.style_solid : line.style_dashed)
+
+// Bozulma: kapanış SMT'nin uç seviyesinin ötesine geçti
+if array.size(smts) > 0
+    int j = 0
+    while j < array.size(smts)
+        SMT s = array.get(smts, j)
+        bool removed = false
+        if not s.broken
+            bool brk = s.bear ? close > s.brk : close < s.brk
+            if brk
+                s.broken := true
+                if showBrokenSMT
+                    if not na(s.ln)
+                        line.set_style(s.ln, line.style_dotted)
+                        line.set_color(s.ln, color.new(s.col, 70))
+                    if not na(s.lb)
+                        label.set_textcolor(s.lb, color.new(s.col, 70))
+                else
+                    if not na(s.ln)
+                        line.delete(s.ln)
+                    if not na(s.lb)
+                        label.delete(s.lb)
+                    array.remove(smts, j)
+                    removed := true
+        if not removed
+            j += 1
 
 // ============================================================
 //  EMA'LAR
@@ -557,85 +1208,158 @@ plot(showE100 and emaAllowed ? ema100 : na, "EMA 100", color = colE100, linewidt
 plot(showE200 and emaAllowed ? ema200 : na, "EMA 200", color = colE200, linewidth = 1)
 
 // ============================================================
-//  TRADING RULES PANELİ
+//  HTF MUMLARI  -  son mumun sağında üst zaman diliminin son 3 mumu (en sağdaki oluşan mum)
+//  Yalnız son mumda çizilir/güncellenir (geçmiş mumlarda iş yok). Mumlar TradingView'in kendi HTF
+//  mumlarıdır: kripto dışı semboller için FOREX.com, motorla aynı 4H saatlerini verir.
 // ============================================================
+grpHTF    = "HTF Mumları"
+showHTF   = input.bool(true, "Göster", group = grpHTF, display = display.none)
+htfSel    = input.string("Otomatik", "Zaman dilimi", options = ["Otomatik", "15m", "1H", "4H", "1D", "1W", "1M"], group = grpHTF,
+     tooltip = "Otomatik: 1m → 15m, 5m → 1H, 15m → 4H, 1H → 1D, 4H → 1W, 1D → 1M. Grafikle aynı ya da küçük seçilirse gösterilmez.", display = display.none)
+htfOffset = input.int(5, "Son mumdan uzaklık (mum)", minval = 1, maxval = 100, group = grpHTF, display = display.none)
+htfWidth  = input.int(5, "Mum genişliği (mum)", minval = 1, maxval = 30, group = grpHTF, display = display.none)
+htfGap    = input.int(2, "Mumlar arası boşluk (mum)", minval = 0, maxval = 20, group = grpHTF, display = display.none)
+colHTFUp  = input.color(color.green, "Yükselen", inline = "htfc", group = grpHTF, display = display.none)
+colHTFDn  = input.color(color.red,   "Düşen",    inline = "htfc", group = grpHTF, display = display.none)
 
-grpRules = "Trading Rules"
-showRules = input.bool(true, "Trading Rules panelini göster", group = grpRules)
+int    chartSec = timeframe.in_seconds()
+string htfAuto  = chartSec <= 60 ? "15" : chartSec <= 300 ? "60" : chartSec <= 900 ? "240" :
+     chartSec <= 3600 ? "D" : chartSec <= 14400 ? "W" : "M"
+string htfTF    = htfSel == "15m" ? "15" : htfSel == "1H" ? "60" : htfSel == "4H" ? "240" : htfSel == "1D" ? "D" :
+     htfSel == "1W" ? "W" : htfSel == "1M" ? "M" : htfAuto
+bool   htfOn    = showHTF and timeframe.in_seconds(htfTF) > chartSec
 
-var table rulesTable = table.new(
-     position.top_right,
-     1,
-     8,
-     bgcolor = color.new(color.black, 100),
-     border_width = 0)
+// 0 = en eski, 2 = oluşan mum. Kapalıyken grafiğin kendi zaman dilimi istenir (anlamsız ama ucuz).
+[htO0, htH0, htL0, htC0, htO1, htH1, htL1, htC1, htO2, htH2, htL2, htC2] = request.security(syminfo.tickerid,
+     htfOn ? htfTF : timeframe.period,
+     [open[2], high[2], low[2], close[2], open[1], high[1], low[1], close[1], open, high, low, close],
+     lookahead = barmerge.lookahead_on)
+
+f_tfName(string tf) =>
+    tf == "15" ? "15m" : tf == "60" ? "1H" : tf == "240" ? "4H" : tf == "D" ? "1D" : tf == "W" ? "1W" : tf == "M" ? "1M" : tf
+
+var array<box>  htfBody = array.new<box>()
+var array<line> htfWick = array.new<line>()
+var label       htfLbl  = na
+
+if barstate.islast and htfOn
+    if array.size(htfBody) == 0
+        for k = 0 to 2
+            array.push(htfWick, line.new(bar_index, close, bar_index, close, width = 1))
+            array.push(htfBody, box.new(bar_index, close, bar_index, close))
+        htfLbl := label.new(bar_index, close, "", style = label.style_label_down, color = transp,
+             textcolor = chart.fg_color, size = size.small)
+    for k = 0 to 2
+        float ho = k == 0 ? htO0 : k == 1 ? htO1 : htO2
+        float hh = k == 0 ? htH0 : k == 1 ? htH1 : htH2
+        float hl = k == 0 ? htL0 : k == 1 ? htL1 : htL2
+        float hc = k == 0 ? htC0 : k == 1 ? htC1 : htC2
+        int   xl = bar_index + htfOffset + k * (htfWidth + htfGap)
+        int   xm = xl + math.floor((htfWidth - 1) / 2)
+        color col = hc >= ho ? colHTFUp : colHTFDn
+        box b = array.get(htfBody, k)
+        box.set_lefttop(b, xl, math.max(ho, hc))
+        box.set_rightbottom(b, xl + htfWidth - 1, math.min(ho, hc))
+        box.set_bgcolor(b, col)
+        box.set_border_color(b, col)
+        line w = array.get(htfWick, k)
+        line.set_xy1(w, xm, hh)
+        line.set_xy2(w, xm, hl)
+        line.set_color(w, col)
+    label.set_xy(htfLbl, bar_index + htfOffset + math.floor((3 * htfWidth + 2 * htfGap - 1) / 2),
+         math.max(htH0, htH1, htH2))
+    label.set_text(htfLbl, f_tfName(htfTF))
+
+// ============================================================
+//  BİLGİ PANELİ (sağ üst) — yalnız 1D Bias
+// ============================================================
+//  1D Bias, TradeRadar motorunun kuralıyla (crt_engine.compute_daily_bias):
+//   - Structure: son KAPANIŞIN kırdığı teyitli swing high/low yönü (2'li pivot),
+//     ters kırılıma kadar kalır; yaşı = son kırılımdan beri geçen kapalı gün.
+//   - ICT: son kapalı gün vs bir önceki — close > önceki high BULLISH, close < önceki
+//     low BEARISH, yalnız high'ı süpürüp içeride kapanış BEARISH (failed high),
+//     yalnız low'u süpürüp içeride kapanış BULLISH (failed low), diğerleri NEUTRAL.
+//   - Kırılım taze (<= 7 kapalı gün): structure VE ict aynı yönse o yön, değilse NEUTRAL.
+//     Bayat ya da kırılım yok: karar ict'nin.
+//  Oluşan gün kullanılmaz (bugünün bias'ı dünkü kapanışa kadar). Gün sınırı TradingView'in
+//  günlük mumudur — FX/metal/endekste motorun NY seans mumundan farklı olabilir.
+grpInfo      = "Bilgi Paneli"
+showInfo     = input.bool(true, "Paneli göster", group = grpInfo, display = display.none)
+showBiasDet  = input.bool(true, "Bias ayrıntısı (Structure / ICT)", group = grpInfo, display = display.none)
+infoSizeStr  = input.string("Küçük", "Yazı boyutu", options = ["Çok küçük", "Küçük", "Normal"], group = grpInfo, display = display.none)
+staleDays    = input.int(7, "Structure bayatlık (gün)", minval = 1, maxval = 60, group = grpInfo,
+     tooltip = "Motorda STRUCTURE_STALE_DAYS = 7. Son yapısal kırılım bundan eskiyse karar ICT'ye kalır.", display = display.none)
+
+infoSize = infoSizeStr == "Çok küçük" ? size.tiny : infoSizeStr == "Normal" ? size.normal : size.small
+
+// Günlük seride, o günün KAPANIŞI itibarıyla bias bileşenleri
+f_biasCore(int stale) =>
+    var float lastPH  = na
+    var float lastPL  = na
+    var int   lastPHi = na
+    var int   lastPLi = na
+    var string st     = "NEUTRAL"
+    var int   brokeAt = na
+    // Pivot (her yanda 2 mum) bu mumda teyitlenir: merkez = 2 mum önce
+    bool isPH = high[2] > math.max(high[3], high[4]) and high[2] > math.max(high[1], high)
+    bool isPL = low[2]  < math.min(low[3],  low[4])  and low[2]  < math.min(low[1],  low)
+    if bar_index >= 4 and isPH
+        lastPH  := high[2]
+        lastPHi := bar_index - 2
+    if bar_index >= 4 and isPL
+        lastPL  := low[2]
+        lastPLi := bar_index - 2
+    bool bh = not na(lastPH) and close > lastPH
+    bool bl = not na(lastPL) and close < lastPL
+    if bh and bl
+        st      := lastPHi >= lastPLi ? "BULLISH" : "BEARISH"
+        brokeAt := bar_index
+    else if bh
+        st      := "BULLISH"
+        brokeAt := bar_index
+    else if bl
+        st      := "BEARISH"
+        brokeAt := bar_index
+    int age = na(brokeAt) ? na : bar_index - brokeAt
+    // ICT: bu mum vs önceki
+    bool sweptH = high > high[1]
+    bool sweptL = low  < low[1]
+    string ict = close > high[1] ? "BULLISH" : close < low[1] ? "BEARISH" :
+         (sweptH and not sweptL) ? "BEARISH" : (sweptL and not sweptH) ? "BULLISH" : "NEUTRAL"
+    if na(high[1])
+        ict := "NEUTRAL"
+    string comb = (st == "NEUTRAL" or na(age) or age > stale) ? ict : (st == ict ? st : "NEUTRAL")
+    [st, age, ict, comb]
+
+// Bir önceki KAPALI günün değerleri (oluşan gün dışarıda, repaint yok)
+f_biasClosed(int stale) =>
+    [st, age, ict, comb] = f_biasCore(stale)
+    [st[1], age[1], ict[1], comb[1]]
+
+[dSt, dAge, dIct, dBias] = request.security(syminfo.tickerid, "D", f_biasClosed(staleDays), lookahead = barmerge.lookahead_on)
+
+f_biasCol(string b) =>
+    b == "BULLISH" ? color.new(color.green, 0) : b == "BEARISH" ? color.new(color.red, 0) : color.new(color.gray, 0)
+
+var table infoTable = table.new(position.top_right, 2, 3,
+     bgcolor = color.new(chart.bg_color, 10), frame_color = color.new(chart.fg_color, 70),
+     frame_width = 1, border_width = 0)
 
 if barstate.islast
-    if showRules
-
-        // ====================================================
-        // BAŞLIK
-        // ====================================================
-
-        table.cell(
-             rulesTable, 0, 0,
-             "🧠 TRADING RULES",
-             text_color = color.black,
-             text_size = size.normal,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-        // ====================================================
-        // KURALLAR
-        // ====================================================
-
-        table.cell(
-             rulesTable, 0, 1,
-             "🔴 Setup yoksa → TRADE YOK",
-             text_color = color.red,
-             text_size = size.small,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-        table.cell(
-             rulesTable, 0, 2,
-             "🔴 Confirmation yoksa → GİRİŞ YOK",
-             text_color = color.red,
-             text_size = size.small,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-        table.cell(
-             rulesTable, 0, 3,
-             "🔴 Loss'u geri alma → İNTİKAM TRADE YOK",
-             text_color = color.red,
-             text_size = size.small,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-        table.cell(
-             rulesTable, 0, 4,
-             "🔴 SMT tek başına değil → CISD / MSS",
-             text_color = color.red,
-             text_size = size.small,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-        table.cell(
-             rulesTable, 0, 5,
-             "🟡 Bölgeye → RETEST bekle",
-             text_color = color.orange,
-             text_size = size.small,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-        table.cell(
-             rulesTable, 0, 6,
-             "🟢 Trade kaçırmak > kötü trade",
-             text_color = color.lime,
-             text_size = size.small,
-             text_halign = text.align_left,
-             text_formatting = text.format_bold)
-
-    else
-        table.clear(rulesTable, 0, 0, 0, 6)
+    table.clear(infoTable, 0, 0, 1, 2)
+    if showInfo
+        fg  = chart.fg_color
+        dim = color.new(chart.fg_color, 40)
+        int r = 0
+        table.cell(infoTable, 0, r, "1D BIAS", text_color = fg, text_size = infoSize,
+             text_halign = text.align_left, text_formatting = text.format_bold)
+        table.cell(infoTable, 1, r, na(dBias) ? "—" : dBias, text_color = f_biasCol(dBias),
+             text_size = infoSize, text_halign = text.align_left, text_formatting = text.format_bold)
+        r += 1
+        if showBiasDet
+            string stTxt = na(dSt) ? "—" : dSt + (na(dAge) ? "" : " (" + str.tostring(dAge) + "g" + (dAge > staleDays ? ", bayat" : "") + ")")
+            table.cell(infoTable, 0, r, "Structure", text_color = dim, text_size = infoSize, text_halign = text.align_left)
+            table.cell(infoTable, 1, r, stTxt, text_color = f_biasCol(dSt), text_size = infoSize, text_halign = text.align_left)
+            r += 1
+            table.cell(infoTable, 0, r, "ICT", text_color = dim, text_size = infoSize, text_halign = text.align_left)
+            table.cell(infoTable, 1, r, na(dIct) ? "—" : dIct, text_color = f_biasCol(dIct), text_size = infoSize, text_halign = text.align_left)

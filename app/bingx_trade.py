@@ -171,6 +171,13 @@ class BingXTradeClient:
             return data.get("orders") or []
         return data or []
 
+    async def income(self, symbol: str, income_type: str, start_ms: int, end_ms: int | None = None) -> list[dict]:
+        """Hesap hareketleri (13.12): FUNDING_FEE vb.; `income` isaretli (+ alindi / - odendi). Aralik <= 7 gun."""
+        data = await self._request("GET", "/openApi/swap/v2/user/income",
+                                   {"symbol": symbol, "incomeType": income_type, "startTime": start_ms,
+                                    "endTime": end_ms, "limit": 1000})
+        return data if isinstance(data, list) else []
+
     async def position_mode_dual(self) -> bool:
         data = await self._request("GET", "/openApi/swap/v1/positionSide/dual")
         v = (data or {}).get("dualSidePosition") if isinstance(data, dict) else data
