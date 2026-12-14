@@ -1973,11 +1973,56 @@ async def _p_cand_separate(db: AsyncSession) -> Progress:
     """28.10 (kullanici "ayri tutalim"): `CAND_SEPARATE` adaylari (puansiz key level) -- strateji maddelerinin "butun
     adaylar" tetigini bekletmesin. Tek cubuk: en ileri strateji; herhangi bir stratejide 30 olunca aksiyon."""
     from app import score_outcome as so
-    counts = [(max((n for k, n in await _cand_prog(db, st) if k in so.CAND_SEPARATE), default=0), st)
+    counts = [(max((n for k, n in await _cand_prog(db, st) if k == "eq_ssl"), default=0), st)   # 14.12: RSI kendi maddesinde
               for st in ("1d", "1w")]   # 12.12: 4H kapatildi
     best = max(counts, key=lambda c: c[0])   # esitlikte ilk (4H)
     return Progress(bars=[Bar(f"puansız key level, en ileri strateji ({best[1].upper()})", best[0], so.CAND_MIN_SIDE)],
                     note="karar bandında az tarafın çözülmüşü · rapor: python scripts/score_candidates_stat.py --strategy 4h|1d|1w")
+
+
+async def _p_rsi_div_1d(db: AsyncSession) -> Progress:
+    """14.12 (kullanici): 1D RSI uyumsuzlugu +1 kalemi (scanner._apply_rsi_item) canlida tuttu mu? Restart'tan sonra
+    DOLAN 1D islemler ikiye ayrilir: yalniz bu +1 sayesinde acilan (skor - rsi < esik) vs diger. Kalem kirilimi Journal
+    satirindan (`analysis_parts` -- 1D'de sinyal anindaki kopya), esleme sembol + yon + purge. Olcu dolum bazli R (TP / SL /
+    BE), TP once mi ikinci sirada (bilgi)."""
+    from app.scanner import STRATEGY_CFG, _min_score_for
+    from app.setup_journal import analysis_parts
+    since = datetime(2026, 12, 14)
+    t = SetupJournal.__table__
+    jr = (await db.execute(select(t).where(t.c.strategy == "1d", t.c.first_seen >= since - timedelta(days=5)))).mappings().all()
+    parts = {}
+    for r in jr:
+        pal, _f = analysis_parts(r)
+        if pal and "rsi" in pal:
+            parts[(r["symbol"], r["direction"], str(r["purge_time"])[:19])] = pal
+    sigs = (await db.execute(select(Signal).where(Signal.timeframe == "1d", Signal.entry_filled_time.is_not(None),
+                                                  Signal.created_at >= since))).scalars().all()
+    agg = {k: {"TP": 0, "SL": 0, "BE": 0, "açık": 0, "R": 0.0, "n": 0} for k in ("rsi", "other", "unknown")}
+    for sg in sigs:
+        pal = parts.get((sg.symbol, sg.direction, str(sg.purge_time)[:19]))
+        if pal is None:
+            grp = "unknown"
+        else:
+            thr = _min_score_for(STRATEGY_CFG.get("1d"), "1d", None)   # 1D esigi her markette 6 (03.12)
+            grp = "rsi" if (int(pal.get("rsi") or 0) and int(sg.bias_score or 0) - 1 < thr) else "other"
+        g = agg[grp]
+        if sg.closed_at is None:
+            g["açık"] += 1
+            continue
+        r = float(sg.rr_value or 0)
+        g["BE" if (sg.exit_reason == "be" or abs(r) < 1e-9) else ("TP" if r > 0 else "SL")] += 1
+        g["R"] += r
+        g["n"] += 1
+    table = [["grup", "kapanan", "TP", "SL", "BE", "açık", "R", "R/işlem"]]
+    for k, lab in (("rsi", "+1 sayesinde açılan"), ("other", "diğer 1D işlemler"), ("unknown", "kırılım bulunamadı")):
+        g = agg[k]
+        if k == "unknown" and not (g["n"] or g["açık"]):
+            continue
+        table.append([lab, str(g["n"]), str(g["TP"]), str(g["SL"]), str(g["BE"]), str(g["açık"]), f"{g['R']:+.2f}",
+                      f"{g['R'] / g['n']:+.2f}" if g["n"] else "—"])
+    return Progress(bars=[Bar("+1 sayesinde açılıp kapanan 1D işlem", agg["rsi"]["n"], 15)], table=table,
+                    note="14.12 restart'ından sonra dolan işlemler · '+1 sayesinde' = skor eksi bu kalem eşiğin altında · "
+                         "karar: dolum bazlı R/işlem diğer 1D işlemlerden 0.5R'den fazla gerideyse kalem kalkar")
 
 
 async def _proposals_a_count(db: AsyncSession, strategy: str, since: datetime) -> int:
@@ -4149,6 +4194,18 @@ ITEMS: list[WatchItem] = [
         measure="python scripts/score_candidates_stat.py --strategy 4h|1d|1w (aday 'Puansız key level')",
         md="Skor adayı ayrı — puansız key level (EQ / SSL) +1 (28.10.2026)",
         progress_fn=_p_cand_separate,
+    ),
+    WatchItem(
+        # 14.12 (kullanici): "RSI'i kestirip atmayalim" -- diskteki 1H ile ilk okuma karar bandinda fark yok (C1 tanimi),
+        # swing tanimi lehte ama kucuk; motor 14.12 restart'indan sonra ikisini de olcer.
+        key="rsi_div_1d", status="open", started="14.12", onem=1,
+        title="1D RSI uyumsuzluğu +1 canlıda — tuttu mu?",
+        trigger="yalnız bu +1 sayesinde açılıp kapanan 15 1D işlem → dolum bazlı R/işlem diğer 1D işlemlerden 0.5R'den "
+                "fazla gerideyse kalem kalkar (scanner.RSI_ITEM_TFS boş), değilse kalır → kullanıcıya",
+        measure="/izleme tablosu · /skor-tablosu 1D '1H RSI uyumsuzluğu' satırı · kalem scanner._apply_rsi_item, ölçüm "
+                "features.rsi_div_sw / rsi_c2 / rsi_sw (C1 ↔ C2 tanımı rsi_div ölçüm olarak sürer)",
+        md="1D RSI uyumsuzluğu +1 canlıda — tuttu mu?",
+        progress_fn=_p_rsi_div_1d,
     ),
     WatchItem(
         key="score_candidates_1d", status="open", started="21.10", onem=1,

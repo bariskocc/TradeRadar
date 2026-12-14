@@ -111,6 +111,8 @@ class Signal(Base):
     entry_moved_at = Column(DateTime, nullable=True)
     # Uzak giris -> MSS (12.12): MSS'e gecmeden onceki giris (bos = kural uygulanmadi). Izleme `/izleme` "1D uzak giris -> MSS".
     far_mss_from = Column(Float, nullable=True)
+    # 1D 1H RSI uyumsuzlugu kalemi (14.12): 1 = kalem puan verdi, 0 = vermedi, bos = olculmedi / 14.12 oncesi kayit.
+    rsi_div = Column(Integer, nullable=True)
 
     # Status: pending_cisd → waiting_entry → active → expired (win/loss) | breakeven
     status = Column(String, default="waiting_entry")

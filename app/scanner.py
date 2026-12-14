@@ -1417,6 +1417,7 @@ def _rejected_levels(todo, df_htf, df_1d, df_ltf, display_sym, market, htf_bias,
                     preview = _preview_trade_levels(cand, df_ltf, cfg["c2_hours"], cfg)
                     _apply_cisd_item(cand, (preview.get("features") or {}).get("cisd_disp"), strategy,
                                      int(cfg.get("max_score", MAX_QUALITY_SCORE)))
+                    _apply_rsi_item(cand, df_ltf, strategy, cfg["c2_hours"], int(cfg.get("max_score", MAX_QUALITY_SCORE)))
                     note["score"] = cand.bias_score
                     note.update({k: preview[k] for k in ("rr", "entry", "sl", "tp", "model", "entries")
                                  if k in preview})
@@ -2195,6 +2196,9 @@ def _apply_signal_levels(
     sig.weekly_bias = weekly_bias
     sig.smt_pair = setup.smt_pair
     sig.pd_array = setup.pd_array
+    # 14.12: 1D RSI uyumsuzlugu kalemi (Signals / Open Signals "RSI Div" sutunu); kalemi olmayan stratejide bos
+    if setup.timeframe in RSI_ITEM_TFS and isinstance(setup.score_parts, dict) and "rsi" in setup.score_parts:
+        sig.rsi_div = int(setup.score_parts.get("rsi") or 0)
     sig.c2_closed = setup.c2_closed
     sig.market_type = setup.market_type
     sig.timeframe = setup.timeframe
@@ -2895,6 +2899,10 @@ def _quality_score_asof(
             _apply_cisd_item(setup, _cisd_features(cisd, ltf, setup.direction).get("cisd_disp"), strategy, max_score)
         except Exception:
             log.debug("as-of CISD hata %s", symbol, exc_info=True)
+        try:   # 14.12: 1D RSI uyumsuzlugu kalemi, dolum anina kesilmis LTF'ten
+            _apply_rsi_item(setup, ltf, strategy, cfg.get("c2_hours", 24.0), max_score)
+        except Exception:
+            log.debug("as-of RSI hata %s", symbol, exc_info=True)
     score = int(setup.bias_score or 0)
     if corr_ltf is not None and not corr_ltf.empty and ltf is not None and not ltf.empty:
         try:
@@ -3279,21 +3287,116 @@ def _cisd_features(cisd, df_ltf: pd.DataFrame | None, direction: str | None) -> 
     return out
 
 
+RSI_DIV_PERIOD = 14
+RSI_DIV_PIVOT = 3      # swing tanimi: her yanda 3 LTF mumu
+
+
+def _rsi_div_features(setup: CRTSetup, df_ltf: pd.DataFrame | None, c2_hours: float) -> dict:
+    """1H RSI uyumsuzlugu (14.12, kullanici; yalniz OLCUM -- skor adayi `rsi_div`, izleme "1D RSI uyumsuzluğu").
+    RSI(14) Wilder, LTF kapanislarindan. Iki tanim:
+      rsi_div    : C1'in uc LTF mumu (SHORT en yuksek high) ile C2'nin uc LTF mumu kiyasi -- CRT'nin supurdugu seviye.
+                   SHORT: C2 mumu daha yuksek (tanim geregi) ve RSI'i daha dusuk -> 1. LONG ayna.
+      rsi_div_sw : C2 ucundan once ONAYLANMIS (her yanda RSI_DIV_PIVOT mum) en son LTF swing'i, C2 ucunca asilmis olani --
+                   klasik "iki tepe" uyumsuzlugu; swing C1 ucu da olabilir, C1-C2 arasi ya da C2 ici de.
+    C2 penceresi `session.ltf_c2_start`'tan, yalniz kapanmis mumlar (C2 aciksa o ana kadarki uc). Kapi karari kullanmaz."""
+    out: dict = {}
+    try:
+        if df_ltf is None or df_ltf.empty or setup.purge_time is None or setup.crt_bar_time is None:
+            return out
+        df = df_ltf.sort_index()
+        tz = df.index.tz
+
+        def _ts(t):
+            t = pd.Timestamp(t)
+            if tz is not None and t.tzinfo is None:
+                return t.tz_localize(tz)
+            if tz is None and t.tzinfo is not None:
+                return t.tz_convert("UTC").tz_localize(None)
+            return t
+
+        hrs = pd.Timedelta(hours=float(c2_hours or 24))
+        c1, c2 = _ts(setup.crt_bar_time), _ts(fx_session.ltf_c2_start(setup.purge_time, c2_hours))
+        c2_end = _ts(setup.purge_time) + hrs
+        df = df[df.index < c2_end].tail(800)
+        if len(df) < RSI_DIV_PERIOD * 4:
+            return out
+        d = df["close"].astype(float).diff()
+        up = d.clip(lower=0).ewm(alpha=1 / RSI_DIV_PERIOD, adjust=False).mean()
+        dn = (-d.clip(upper=0)).ewm(alpha=1 / RSI_DIV_PERIOD, adjust=False).mean()
+        rsi = 100 - 100 / (1 + up / dn.replace(0, float("nan")))
+        rsi = rsi.fillna(100.0)
+        short = setup.direction == "SHORT"
+        col = "high" if short else "low"
+        w1 = df[(df.index >= c1) & (df.index < c1 + hrs)]
+        w2 = df[df.index >= c2]
+        if len(w1) < 2 or len(w2) < 1 or int((df.index < c1).sum()) < RSI_DIV_PERIOD * 3:
+            return out
+        i1 = w1[col].idxmax() if short else w1[col].idxmin()
+        i2 = w2[col].idxmax() if short else w2[col].idxmin()
+        r1, r2 = float(rsi[i1]), float(rsi[i2])
+        out["rsi_c1"], out["rsi_c2"] = round(r1, 2), round(r2, 2)
+        out["rsi_div"] = 1 if ((r2 < r1) if short else (r2 > r1)) else 0
+        # Son onaylanmis swing (C2 ucundan once, C2 ucunca asilmis); arama C1'den bir mum boyu geri.
+        k = RSI_DIV_PIVOT
+        seg = df[(df.index >= c1 - hrs) & (df.index <= i2)]
+        vals = seg[col].to_numpy(dtype=float)
+        p2 = len(seg) - 1
+        ext = float(df.at[i2, col])
+        for j in range(p2 - k, k - 1, -1):
+            win = vals[j - k:j + k + 1]
+            v = vals[j]
+            piv = (v >= win.max()) if short else (v <= win.min())
+            if piv and ((v < ext) if short else (v > ext)):
+                rs = float(rsi[seg.index[j]])
+                out["rsi_sw"] = round(rs, 2)
+                out["rsi_div_sw"] = 1 if ((r2 < rs) if short else (r2 > rs)) else 0
+                break
+    except Exception:
+        return {}
+    return out
+
+
 def _apply_cisd_item(setup: CRTSetup, cisd_disp, strategy: str | None, max_score: int = MAX_QUALITY_SCORE) -> None:
     """4H yeni tablo (29.10): CISD onay mumu guclu (`cisd_disp` >= CISD_STRONG_DISP) +1, tavan icinde (29.11'den beri 10,
     `base_score_cap`), SMT tavandan sonra. Onay mumu yoksa 0. Idempotent -- ayni setupa ikinci cagri (gercek CISD onizlemeden farkliysa) farki duzeltir.
     Journal 4H (21.10+ 328 setup): guclu %81 / degil %60 TP once."""
-    parts = setup.score_parts
-    if strategy not in SCORE_V2_TFS or not isinstance(parts, dict):
+    if strategy not in SCORE_V2_TFS:
         return
     want = 1 if (isinstance(cisd_disp, (int, float)) and cisd_disp >= CISD_STRONG_DISP) else 0
-    have = int(parts.get("cisd") or 0)
+    _rescore_item(setup, "cisd", want, strategy, max_score)
+
+
+# 14.12 (kullanici): 1D'de 1H RSI uyumsuzlugu (son onayli 1H swing <-> C2 ucu, `rsi_div_sw`) +1 -- tavan icinde, SMT
+# tavandan sonra. Journal 1D 11.11+ karar bandi (raw 5, RR >= 2) %75 / %52 TP once (12 / 23, p 0.10; diger bantlarda da
+# lehte); eklenecek 6 dolan setup +6.9R. Canlida izleniyor: /izleme "1D RSI uyumsuzluğu +1 canlıda — tuttu mu?".
+# Kapatmak: bos kume (olcum features.rsi_div* surer).
+RSI_ITEM_TFS = frozenset({"1d"})
+
+
+def _apply_rsi_item(setup: CRTSetup, df_ltf: pd.DataFrame | None, strategy: str | None, c2_hours: float,
+                    max_score: int = MAX_QUALITY_SCORE) -> None:
+    """RSI uyumsuzlugu kalemi (RSI_ITEM_TFS): olcumu (`_rsi_div_features`) setup'in features'ina yazar, `rsi` kalemini
+    `rsi_div_sw` = 1 ise +1 yapar; olculemezse 0. Idempotent."""
+    if strategy not in RSI_ITEM_TFS or not isinstance(setup.score_parts, dict):
+        return
+    f = _rsi_div_features(setup, df_ltf, c2_hours)
+    if isinstance(setup.score_features, dict) and f:
+        setup.score_features.update(f)
+    _rescore_item(setup, "rsi", 1 if f.get("rsi_div_sw") == 1 else 0, strategy, max_score)
+
+
+def _rescore_item(setup: CRTSetup, key: str, want: int, strategy: str | None, max_score: int) -> None:
+    """Kirilimdaki tek kalemi `want`'a cekip raw / skor / bias'i yeniden kurar (tavan `base_score_cap`, SMT sonra)."""
+    parts = setup.score_parts
+    if not isinstance(parts, dict):
+        return
+    have = int(parts.get(key) or 0)
     if want == have:
         return
     raw = int(parts.get("raw") or 0) + want - have
     smt = int(parts.get("smt") or 0)
     score = min(max_score, max(0, min(base_score_cap(strategy), raw - smt)) + smt)
-    parts.update(cisd=want, raw=raw, score=score)
+    parts.update({key: want, "raw": raw, "score": score})
     setup.bias_score = score
     if score >= _min_score(STRATEGY_CFG.get(strategy)):
         setup.bias = "BULLISH" if setup.direction == "LONG" else "BEARISH"
@@ -3483,7 +3586,8 @@ def _preview_trade_levels(
             "bpr": bpr,
             "model": getattr(cisd, "entry_model", None) or "cisd",
             "features": {**_level_features(cisd.entry_price, cisd.stop_loss, df_ltf),
-                         **_cisd_features(cisd, df_ltf, setup.direction)},
+                         **_cisd_features(cisd, df_ltf, setup.direction),
+                         **_rsi_div_features(setup, df_ltf, c2_hours)},   # 14.12: yalniz olcum
             "entries": _entry_candidates(setup, cisd, df_ltf) or None,  # bolgeler cisd'de
             "cisd_confirmed": bool(getattr(cisd, "confirmed", False)),
             "cisd_time": getattr(cisd, "cisd_time", None),
@@ -3930,6 +4034,8 @@ async def _detect_and_create_waiting_locked(
     # CISD'yi tasirsa asagida gercek CISD ile yeniden hesaplanir.
     _apply_cisd_item(setup, (preview.get("features") or {}).get("cisd_disp"), strategy,
                      int(cfg.get("max_score", MAX_QUALITY_SCORE)))
+    # 14.12 1D: 1H RSI uyumsuzlugu kalemi (kapilar skoru bundan sonra okur)
+    _apply_rsi_item(setup, df_ltf, strategy, cfg["c2_hours"], int(cfg.get("max_score", MAX_QUALITY_SCORE)))
 
     def _radar(state: str, **kwargs):
         kwargs.setdefault("c2_closed", bool(setup.c2_closed))

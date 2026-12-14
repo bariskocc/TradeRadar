@@ -79,6 +79,8 @@ ITEM_SINCE = {
     # 12.12: 1D'de iki kalemin tanimi 10.12 restart'inda degisti (key level'a OB girdi, IFVG puan esigi 0.15 -> 0.08);
     # eski satirlarda ne `kl_ob` ne puan bolgesi var, bugunku kurala cekilemez -> okuma restart'tan sonraki satirlardan.
     ("1d", "key_level"): datetime(2026, 12, 10, 15, 0), ("1d", "ifvg"): datetime(2026, 12, 10, 15, 0),
+    # 14.12: 1D RSI uyumsuzlugu kalemi restart'ta canli (eski satirlarda `rsi` yok)
+    ("1d", "rsi"): _LOADED_AT.replace(tzinfo=None),   # first_seen naive UTC
 }
 MIN_N = 10            # bunun altinda "veri az" -- oran yorumlanmaz
 ALWAYS_FRAC = 0.95    # kalem setuplarin >= %95'inde puan veriyorsa ayirt etmiyor
@@ -96,6 +98,8 @@ _NOTES: dict[tuple[str, str], str] = {
                          "FX'te henüz ölçülmedi",
     ("4h", "wick"): "29.10: kademeli (Journal: < %10 %38 · %10–40 %53 · ≥ %40 %62 TP önce)",
     ("4h", "cisd"): "29.10 yeni. Journal 21.10+ 328 setup: güçlü %81 / değil %60 TP önce",
+    ("1d", "rsi"): "14.12 yeni (kullanıcı). Journal 1D karar bandı %75 / %52 TP önce (12 / 23) — küçük örneklem, canlıda "
+                   "izleniyor: /izleme \"1D RSI uyumsuzluğu +1 canlıda — tuttu mu?\"",
     ("4h", "weekly"): "29.10 kaldırıldı: altcoinde ters (−18 puan WR, iki yarıda), FX'te dengesiz. Ölçüm features.w1_align",
     ("4h", "c2_closed"): "29.10 kaldırıldı: 4H'te her sinyal zaten C2 kapalı — herkese +1 veriyordu (eşik 7 → 6)",
     ("4h", "pd_major"): "29.10 kaldırıldı → key level teması (features.kl_pd)",
@@ -275,6 +279,13 @@ def _score_rows(strategy: str) -> list[dict]:
             rc.update(label="C2 dönüşü", points=f"−{pen} / +1", allowed={-pen, 0, 1},
                       rule=f"C2, C1 aralığına %{ce.C2_RECLAIM_WEAK_PCT:g}'ten az geri döndüyse −{pen}; "
                            f"en az %{int(ce.W1_STRONG_RECLAIM_PCT)}'sine geri kapandıysa +1 (11.11)")
+    # 14.12: 1D RSI uyumsuzlugu (sc.RSI_ITEM_TFS); diger stratejilerde yok
+    rsi_on = strategy in sc.RSI_ITEM_TFS
+    rows.append({"key": "rsi", "label": "1H RSI uyumsuzluğu", "points": "+1" if rsi_on else "—", "absent": not rsi_on,
+                 "rule": (f"C2'nin uç 1H mumundaki RSI({sc.RSI_DIV_PERIOD}), C2 ucunca aşılan son onaylı 1H swing'indekinden "
+                          f"(her yanda {sc.RSI_DIV_PIVOT} mum) zayıf — SHORT: tepe yüksek, RSI düşük; LONG ayna (14.12)")
+                 if rsi_on else "Yalnız 1D (14.12)",
+                 "allowed": {0, 1} if rsi_on else {0}})
     for r in rows:
         r.setdefault("absent", False)
         r["note"] = _NOTES.get((strategy, r["key"])) or (_RECLAIM_NOTE if r["key"] == "reclaim" else "")

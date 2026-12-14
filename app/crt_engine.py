@@ -648,6 +648,8 @@ SCORE_PART_KEYS = (
     "wick", "ifvg", "reclaim", "smt",
     # 29.10: 4H yeni tablo (SCORE_V2_TFS) -- key level temasi + CISD mumu guclu; 1D / 1W'de daima 0
     "key_level", "cisd",
+    # 14.12: 1D 1H RSI uyumsuzlugu (son swing <-> C2 ucu) +1 -- scanner._apply_rsi_item doldurur (RSI_ITEM_TFS)
+    "rsi",
     "raw", "score",
 )
 
@@ -678,6 +680,8 @@ SCORE_FEATURE_KEYS = (
     "kl_fvg4", "kl_fvg1d", "kl_pd", "kl_liq", "v1_raw", "w1_align",
     # 09.12: C1-C2 arasindaki olu seans (hafta sonu) BingX barlari C1 ucunu gecti mi (scanner._weekend_beyond_features)
     "wkend_n", "wkend_beyond_frac", "wkend_close_beyond",
+    # 14.12: 1H RSI uyumsuzlugu (scanner._rsi_div_features) -- C1 ucu / son swing ile C2 ucu
+    "rsi_c1", "rsi_c2", "rsi_div", "rsi_sw", "rsi_div_sw",
 )
 
 
@@ -999,6 +1003,7 @@ def _calc_live_setup_bias(
         "smt": 0,          # scanner._apply_smt_bonus doldurur
         "key_level": key_level_score,
         "cisd": 0,         # 4H: scanner._apply_cisd_item doldurur (CISD onay mumu gerekir)
+        "rsi": 0,          # 14.12 1D: scanner._apply_rsi_item doldurur (1H RSI uyumsuzlugu)
         "raw": raw,        # tavan uygulanmadan onceki toplam
         "score": score,    # tavanli (motorun kullandigi)
     }

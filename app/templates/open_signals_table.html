@@ -155,6 +155,7 @@
             <span>{{ (s.entry_model or 'cisd')|upper }}</span>
             {% if shown_smt(s) %}<span class="text-accent-purple">SMT {{ fmt_ui_symbol(s.smt_pair) }}</span>{% endif %}
             {% if s.pd_array %}<span class="text-accent-blue">Key level {{ s.pd_array }}</span>{% endif %}
+            {% if s.rsi_div %}<span class="text-green-400">RSI div ✓</span>{% endif %}
             {% if r.c2_open %}<span class="text-red-400">C2 open · {{ r.c2_close_at|fmt_date_tsi }}</span>{% endif %}
             {% if r.banked_r is not none %}<span class="text-green-400">Partial {{ '%+.2f'|format(r.banked_r) }}R</span>{% endif %}
             {% if s.trail_active %}<span class="text-sky-400">TRAIL</span>{% endif %}
@@ -183,6 +184,7 @@
                 <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap">SCORE</th>
                 <th class="px-2 py-2 text-center text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="SMT divergence bulunan korele parite (+2 puan)">SMT</th>
                 <th class="px-2 py-2 text-center text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="HTF key level swept/touched by the purge (C2) candle">KEY LEVEL</th>
+                <th class="px-2 py-2 text-center text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="1H RSI uyumsuzluğu kalemi (1D, 14.12): son 1H swing ↔ C2 ucu">RSI DIV</th>
                 <th class="px-2 py-2 text-center text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="Giris hangi modelden geldi: IFVG / CISD / MSS">MODEL</th>
                 <th class="px-2 py-2 text-right text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap">ENTRY</th>
                 <th class="px-2 py-2 text-right text-xs font-semibold text-gray-500 tracking-wider whitespace-nowrap" title="Guncel stop; girise cekildiyse BE">SL</th>
@@ -266,6 +268,13 @@
                     {% endif %}
                 </td>
                 <td class="px-2 py-2 text-center whitespace-nowrap">
+                    {% if s.rsi_div %}
+                    <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-green-500/15 text-green-400" title="1H RSI uyumsuzluğu: C2 ucundaki RSI, aşılan son 1H swing'indekinden zayıf (+1 puan)">✓</span>
+                    {% else %}
+                    <span class="text-gray-600 text-xs">-</span>
+                    {% endif %}
+                </td>
+                <td class="px-2 py-2 text-center whitespace-nowrap">
                     {% set em = s.entry_model or 'cisd' %}
                     {% if em == 'bpr' %}
                     <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-400">BPR</span>
@@ -309,7 +318,7 @@
             </tr>
             {% else %}
             <tr>
-                <td colspan="18" class="px-2 py-10 text-center text-sm text-gray-600">No open signals</td>
+                <td colspan="19" class="px-2 py-10 text-center text-sm text-gray-600">No open signals</td>
             </tr>
             {% endfor %}
         </tbody>

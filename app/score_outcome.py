@@ -281,15 +281,20 @@ CANDIDATES = (
     ("wick_big", "Purge fitili büyük (≥ C1 aralığının %40'ı)", +1, "features.wick_frac (bugünkü fitil kalemi %10'da)", None),
     ("liq_far", "Purge ötesinde en yakın likidite ≥ 1 ATR uzakta", +1, "features.liq_beyond_atr", None),
     ("c2_doji", "C2 doji +1 yerine 0 alsa", -1, "score_parts.base = 1", None),
+    # 14.12 (kullanici): 1H RSI(14) uyumsuzlugu -- C2'nin ucundaki RSI, supurulen C1 ucundakinden zayif (SHORT: fiyat
+    # yuksek, RSI dusuk). Yalniz 1D, ayri madde (CAND_SEPARATE). Olcum scanner._rsi_div_features (14.12 restart'indan sonra).
+    ("rsi_div", "1H RSI uyumsuzluğu (C1 ucu ↔ C2 ucu)", +1, "features.rsi_div (14.12+)", None),
+    ("rsi_div_sw", "1H RSI uyumsuzluğu (son 1H swing ↔ C2 ucu)", +1, "features.rsi_div_sw (14.12+)", None),
 )
 CAND_POINTS = {k: v for k, _l, v, _s, _f in CANDIDATES}
 # Yalniz belirli stratejilerde aday olanlar; listede olmayan aday her stratejide.
 CAND_ONLY = {k: frozenset({"1w"}) for k in ("w_bias_with", "w_bias_against", "wick_big", "liq_far", "c2_doji")}
+CAND_ONLY["rsi_div"] = CAND_ONLY["rsi_div_sw"] = frozenset({"1d"})
 
 
 # 28.10 (kullanici): cok yavas biriken aday -- strateji maddesinin "butun adaylar dolunca" tetigini bekletmesin diye
 # /izleme'de AYRI madde ("Skor adayı ayrı — puansız key level"). Rapor ve /skor-tablosu her zamanki gibi basar.
-CAND_SEPARATE = frozenset({"eq_ssl"})
+CAND_SEPARATE = frozenset({"eq_ssl", "rsi_div", "rsi_div_sw"})   # 14.12: rsi_div kendi maddesinde ("1D RSI uyumsuzluğu")
 # 28.10: karara baglanan aday (aday, strateji) -> tek satir sonuc. O stratejide listeden, sayactan ve hukumden cikar;
 # rapor ve /skor-tablosu ayrica "karara baglandi" diye basar. Diger stratejilerde aday surer.
 CAND_DECIDED = {
@@ -303,6 +308,16 @@ CAND_DECIDED = {
     ("bpr_entry", "4h"): "29.10 RED: ters (BPR girişli setup karar bandında daha iyi)",
     ("no_zone", "4h"): "28.10 RED (kullanıcı onayı): karar bandında bölgesiz setup tersine daha iyi — TP önce mi %63 / %51 "
                        "(56 / 55), iki yarıda aynı yön; ceza da bölge şartı da yok",
+    # 14.12 (kullanici): 1D yeni skor tablosu (11.11) bu uc adayi zaten kalem yapmisti (cisd +1, key level temasi +1 --
+    # EQ / SSL dahil); aday hesabi onlara ikinci kez puan veriyordu, key level adaylari ayrica eski key_level_n tanimindan.
+    ("cisd_disp", "1d"): "KABUL 11.11: 1D skor kalemi (CISD mumu güçlü +1) — 14.12'de listeden çıktı",
+    ("eq_ssl", "1d"): "KABUL 11.11: key level teması kalemine dahil (EQ / SSL-BSL süpürmesi +1) — 14.12'de listeden çıktı",
+    ("no_key_level", "1d"): "KABUL 11.11: key level teması kalemi karşılıyor (temas yoksa 0 puan) — 14.12'de listeden çıktı",
+    ("bpr_entry", "1d"): "14.12 RED (kullanıcı): karar bandında fark yok — BPR girişli %70 / diğer %68 TP önce (33 / 77 çözülmüş)",
+    ("rsi_div_sw", "1d"): "KABUL 14.12 (kullanıcı): 1D skor kalemi oldu (1H RSI uyumsuzluğu +1) — canlıda izleniyor",
+    ("rsi_div", "1d"): "14.12 RED: swing tanımı seçildi — C1 ↔ C2 tanımı karar bandında ayırmıyordu (%58 / %63); ölçüm sürer",
+    ("no_zone", "1d"): "14.12 RED (kullanıcı): Journal'da puan adayıydı (%56 / %73 TP önce) ama gerçek 1D sinyallerde ceza "
+                       "11.11+ 26 sinyalin 7'sini düşürürdü — 3 TP / 1 SL / 3 BE, +6.81R; kârlı işlemleri kesiyor",
     ("liq_near", "1d"): "12.12 RED (kullanıcı): geniş 1D verisinde yakınlık ile sonuç arasında tutarlı ilişki yok — 0.1–0.5 ATR %53, "
                         "0.5–1 %38, > 1 ATR %51 TP önce; 11.11+ dar banttaki 7 TP / 2 SL tesadüf",
 }
@@ -386,6 +401,9 @@ def candidate_values(row, pal: dict, fe: dict) -> dict:
         out["liq_far"] = 1 if la >= 1.0 else 0
     if pal.get("base") is not None:
         out["c2_doji"] = 1 if pal.get("base") == 1 else 0
+    for k in ("rsi_div", "rsi_div_sw"):   # 14.12: 1H RSI uyumsuzlugu (yalniz 1D, CAND_ONLY)
+        if fe.get(k) in (0, 1):
+            out[k] = int(fe[k])
     return out
 
 
