@@ -1116,6 +1116,63 @@ _SCORE_LOCK_LOGGED: set[tuple] = set()
 SCORE_LOCK_RELEASE_AT_C2_CLOSE = True
 _SCORE_RELEASE_LOGGED: set[tuple] = set()
 
+# Skoru esigin altindayken olan dokunus dolum degildir (17.12, kullanici -- XAUUSD 1D SHORT 14.12, US500 1D LONG
+# 16.12): YENI kayitta (bekleyen sinyal yok) gecmis dolum aramasi ilk dokunusta durmaz; o anki as-of skor < esik ise
+# o an sinyal (yani emir) yoktu -- dokunus atlanir, arama sonraki dokunustan surer. Eskiden ilk dokunusun skoru dusukse
+# setup `missed_quality` ile olurdu: 1D'de C2 gun boyu acik, ilk saatlerde skor dusuk (XAU CISD+1 saat skor 4), C2
+# kapaninca 8; fiyat girise ikinci kez donup TP'ye gitti, motor bakmadi. Potansiyel kayitlari (02.12-17.12): bu kapida
+# dolan 10 islem 3 TP / 5 SL / 2 BE, +2.6R. Kayitli bekleyen sinyalde eski kural (emir gercekten bekliyordu).
+# False yapmak eski davranisi geri getirir.
+LOW_SCORE_TOUCH_SKIP = True
+_LOW_SCORE_TOUCH_MAX = 48            # sembol/tespit basina en fazla bu kadar dokunus skorlanir (1h'te 2 gun)
+_ASOF_SCORE_CACHE: dict[tuple, int | None] = {}   # gecmis an icin as-of skor degismez; her tespitte yeniden hesaplanmasin
+_LOW_TOUCH_LOGGED: set[tuple] = set()
+
+# Dinamik 1D bias -- YALNIZ OLCUM (17.12, kullanici: "bias C2'nin kapanmasini beklemeden dinamik calisamaz mi?"; gecmis
+# veri testi yerine canli izleme). C2 acikken motor bias'i C1'e kadarki gunlerden okur; C2 kapaninca ict "failed low/high" ile
+# donebiliyor (US500 1D LONG 16.12: BEARISH -> NEUTRAL, skor 3 -> 7). Karsi-olgu: o ana kadarki C2 kapanmis sayilir
+# (`bias_dyn`), htf kalemi buna gore (hizali +2 / ters -2 / NEUTRAL'da reversal-at-PD +2). Bugunku motor setup'i
+# almiyorken (skor < esik ya da bias ters) dinamik skor esigi gecip bias ters degilse ilk an `dyn_pass_at`. Izleme
+# `/izleme` "1D dinamik bias (C2 acikken C2'yi gorsun) -- tuttu mu?". False yapmak olcumu kapatir.
+DYN_BIAS_MEASURE = True
+_DYN_PASS: dict[tuple, str] = {}
+
+
+def _dyn_bias_features(setup, df_htf, static_bias: str, min_score: int, max_score: int) -> None:
+    if setup is None or setup.c2_closed or not isinstance(setup.score_features, dict) or df_htf is None:
+        return
+    p0 = _as_utc(setup.purge_time)
+    if p0 is None:
+        return
+    d = df_htf[df_htf.index <= _asof_index(df_htf, p0)]
+    if d.empty or _as_utc(d.index[-1].to_pydatetime()) != p0:
+        return
+    d = d.copy()
+    d.index = d.index - pd.Timedelta(days=1)   # olusan C2 'kapanmis' sayilsin (bias fonksiyonlari duvar saatine bakar)
+    dyn = compute_daily_bias(d)
+    long_ = setup.direction == "LONG"
+    aligned = (dyn == "BULLISH") if long_ else (dyn == "BEARISH")
+    contrary = (dyn == "BEARISH") if long_ else (dyn == "BULLISH")
+    htf_dyn = 2 if aligned else (-2 if contrary else (2 if setup.score_features.get("rev_pd_ok") else 0))
+    parts = setup.score_parts or {}
+    if "raw" in parts:      # kirpilmamis ham toplam (skor 0'da kirpilir) -- _rescore_item formulu
+        raw = int(parts.get("raw") or 0) - int(parts.get("htf") or 0) + htf_dyn
+        smt = int(parts.get("smt") or 0)
+        score_dyn = min(max_score, max(0, min(base_score_cap(STRATEGY_1D), raw - smt)) + smt)
+    else:
+        score_dyn = max(0, min(max_score, int(setup.bias_score or 0) - int(parts.get("htf") or 0) + htf_dyn))
+    s_contrary = (static_bias == "BEARISH") if long_ else (static_bias == "BULLISH")
+    f = setup.score_features
+    f["bias_dyn"], f["score_dyn"] = dyn, score_dyn
+    key = (STRATEGY_1D, setup.symbol, setup.direction, p0)
+    if key not in _DYN_PASS and score_dyn >= min_score and not contrary and (
+            int(setup.bias_score or 0) < min_score or s_contrary):
+        _DYN_PASS[key] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+        log.info("DYN BIAS PASS: %s %s skor %s -> %s, bias %s -> %s (olcum)", setup.symbol, setup.direction,
+                 setup.bias_score, score_dyn, static_bias, dyn)
+    if key in _DYN_PASS:
+        f["dyn_pass_at"] = _DYN_PASS[key]
+
 
 def _score_locked(sig, setup) -> bool:
     """Kayitli sinyal ayni CRT'nin WAITING / aktif kaydiysa skor kapilari ona uygulanmaz."""
@@ -2208,6 +2265,9 @@ def _apply_signal_levels(
         sig.far_mss_from = float(cisd.far_mss_from)
     elif sig.entry_model != "mss":
         sig.far_mss_from = None
+    # 17.12: emirsiz dokunus kurallariyla acilan sinyal (izleme) -- ilk kayitta yazilir, sonra degismez
+    if getattr(cisd, "orderless_touch_at", None) is not None and getattr(sig, "orderless_touch_at", None) is None:
+        sig.orderless_touch_at = _as_utc(cisd.orderless_touch_at).replace(tzinfo=None)
     sig.ifvg_low = getattr(cisd, "ifvg_low", None)
     sig.ifvg_high = getattr(cisd, "ifvg_high", None)
     if sig.ifvg_low is None and sig.ifvg_high is None:
@@ -2741,6 +2801,7 @@ def _runaway_fvg_entry(
     c2_from,
     keep: float | None = None,
     keep_sl: float | None = None,
+    orderless_until=None,
 ) -> dict | None:
     """Kacan setup (03.12, RUNAWAY_FVG_TFS): {"entry", "sl", "moved", "bar"} ya da None (gecis yok).
     `sl` (13.12): RUNAWAY_LEG_STOP ise FVG'nin bacagi, degilse motorun SL'i (`stop_loss`, C2 ucu).
@@ -2748,7 +2809,9 @@ def _runaway_fvg_entry(
 
     Yalniz KAPANMIS LTF mumlari. `entry` motorun kendi girisi. Giris onaydan sonra gorulduyse gecis yok (normal dolum yolu).
     `keep`: emir daha once FVG'ye gecmisse o seviye -- yalniz fiyata daha yakin FVG onun yerini alir, derine inmez.
-    `bar`: karar verilen son kapanmis mum (emir ondan sonraki mumdan canli)."""
+    `bar`: karar verilen son kapanmis mum (emir ondan sonraki mumdan canli).
+    `orderless_until` (17.12, US500 1D 16.12): bu mumun (acilis zamani) dahil oncesindeki dokunuslar EMIRSIZDI (skor esik
+    altindaydi / sinyal kayitli degildi) -- "girise dondu" kontrolu ve %50 kosusu ondan sonraki mumlardan bakilir."""
     work = _closed_ltf_bars(df_ltf) if df_ltf is not None and not df_ltf.empty else None
     if work is None or len(work) < 5 or cisd_time is None:
         return None
@@ -2764,10 +2827,13 @@ def _runaway_fvg_entry(
     a = int(work.index.searchsorted(_asof_index(work, c2_from))) if c2_from is not None else 0
     if cb >= n or a > cb:
         return None
+    s0 = cb
+    if orderless_until is not None:
+        s0 = min(n - 1, max(cb, int(work.index.searchsorted(_asof_index(work, orderless_until), side="right")) - 1))
     if keep is None:
-        if cb + 1 < n and L[cb + 1:].min() <= e0:
+        if s0 + 1 < n and L[s0 + 1:].min() <= e0:
             return None                                # motorun girisine donmus -- normal dolum yolu
-        if H[cb:].max() < e0 + RUNAWAY_SWITCH_FRAC * (tp - e0):
+        if H[s0:].max() < e0 + RUNAWAY_SWITCH_FRAC * (tp - e0):
             return None
     ext = a + int(np.argmin(L[a:cb + 1]))
     avg = float((H[max(0, n - 20):] - L[max(0, n - 20):]).mean())   # karar anindaki ort. LTF araligi (bacak stopunun tabani)
@@ -4036,6 +4102,13 @@ async def _detect_and_create_waiting_locked(
                      int(cfg.get("max_score", MAX_QUALITY_SCORE)))
     # 14.12 1D: 1H RSI uyumsuzlugu kalemi (kapilar skoru bundan sonra okur)
     _apply_rsi_item(setup, df_ltf, strategy, cfg["c2_hours"], int(cfg.get("max_score", MAX_QUALITY_SCORE)))
+    # 17.12: dinamik bias -- yalniz olcum (features.bias_dyn / dyn_pass_at), motor karari degismez
+    if DYN_BIAS_MEASURE and strategy == STRATEGY_1D:
+        try:
+            _dyn_bias_features(setup, df_htf, htf_bias, _min_score_for(cfg, strategy, bingx_symbol),
+                               int(cfg.get("max_score", MAX_QUALITY_SCORE)))
+        except Exception:
+            log.debug("dinamik bias olcum hata %s", display_sym, exc_info=True)
 
     def _radar(state: str, **kwargs):
         kwargs.setdefault("c2_closed", bool(setup.c2_closed))
@@ -4466,8 +4539,47 @@ async def _detect_and_create_waiting_locked(
     # Kacan setup FVG emri (03.12) dar stop kapisindan ONCE hesaplanir (12.12, kullanici -- OILWTI 1D 07.12: emir FVG 84.0'a
     # tasinmisti, stop daha genisti; kapi motorun kendi CISD girisiyle olcup sinyali sildi). Kapi sinyalin GERCEK emrini
     # olcer: motorun girisi dar ama FVG emri dar degilse setup gecer (asagida giris FVG olur).
+    # As-of (dokunus ani) skor, onbellekli (17.12): gecmis an icin degismez, her tespitte yeniden hesaplanmasin.
+    _corr_box: list = []
+
+    async def _asof_q(ts):
+        ck = (strategy, setup.symbol, setup.direction, _as_utc(setup.purge_time), _as_utc(ts))
+        if ck not in _ASOF_SCORE_CACHE:
+            if len(_ASOF_SCORE_CACHE) > 20000:
+                _ASOF_SCORE_CACHE.clear()
+            if not _corr_box:
+                _corr_box.append(await _corr_ltf_for(bingx_symbol, store, client, ltf_key))
+            _ASOF_SCORE_CACHE[ck] = await _cpu(
+                _quality_score_asof,
+                df_htf, df_ltf, df_1d, setup.symbol, market, strategy,
+                ts, filter_bias, _corr_box[0],
+                cfg["smt_window_hours"], int(cfg.get("max_score", MAX_QUALITY_SCORE)),
+                (setup.direction, setup.purge_time),
+            )
+        return _ASOF_SCORE_CACHE[ck]
+
     runaway = None
     if _runaway_on(strategy) and cisd.confirmed:
+        # 17.12 (US500 1D 16.12): emirsiz dokunus kacan-setup kuralini kapatmasin. Yeni kayitta skoru esik altindaki
+        # dokunuslar (LOW_SCORE_TOUCH_SKIP), kayitli bekleyen sinyalde kayittan once kapanmis mumlar emirsizdi.
+        orderless_until = None
+        if LOW_SCORE_TOUCH_SKIP:
+            if existing_pending is None:
+                # girise degen her kapanmis mum (retest yonu aranmaz -- FVG kurali da aramaz); skor esigi gecene kadar emirsiz
+                work = _slice_ltf_after(df_ltf, cisd.cisd_time, closed_only=True)
+                if work is not None and not work.empty:
+                    ent = float(cisd.entry_price)
+                    hit = (work["low"] <= ent) if setup.direction == "LONG" else (work["high"] >= ent)
+                    for ts in list(work.index[hit.to_numpy()])[:_LOW_SCORE_TOUCH_MAX]:
+                        t = _as_utc(ts.to_pydatetime())
+                        q = await _asof_q(t)
+                        if q is not None and q >= min_score:
+                            break
+                        orderless_until = t
+                if orderless_until is not None:
+                    cisd.orderless_touch_at = orderless_until      # signals.orderless_touch_at (izleme)
+            elif existing_pending.created_at is not None:
+                orderless_until = _as_utc(existing_pending.created_at) - pd.Timedelta(cfg["ltf"]).to_pytimedelta()
         keep = None
         # 13.12: FVG emrinin SL'i kendi bacagi (C2 ucu degil) -- emir, SL'i C2 ucunu gecmiyorsa ve TP ayniysa korunur
         # (eskiden SL esitligi aranirdi). Eski (C2 stoplu) FVG emri de bu kosulu saglar, kendi SL'iyle korunur.
@@ -4486,6 +4598,7 @@ async def _detect_and_create_waiting_locked(
             runaway = await _cpu(
                 _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
                 cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep, keep_sl,
+                orderless_until,
             )
 
     ts_info = _tight_stop_info(cisd.entry_price, cisd.stop_loss, df_ltf, cfg, setup.market_type)
@@ -4589,8 +4702,13 @@ async def _detect_and_create_waiting_locked(
         await _gated("near_tp")
         return None
 
+    # 17.12 (US500 1D): kacan-setup FVG emrinde SL FVG'nin bacagi -- emir FVG'ye kondugu andan (`zone_ready_time`) once
+    # bacagin altina inen mum (FVG'den once olan emirsiz dokunus) o emrin stopu degildir; CISD'den bakmak emri yanlis siliyordu.
+    sl_from = cisd.cisd_time
+    if runaway is not None and getattr(cisd, "zone_ready_time", None) is not None:
+        sl_from = max(_as_utc(cisd.cisd_time), _as_utc(cisd.zone_ready_time))
     if cisd.confirmed and _price_hit_sl_after(
-        df_ltf, setup.direction, cisd.stop_loss, cisd.cisd_time,
+        df_ltf, setup.direction, cisd.stop_loss, sl_from,
     ):
         if existing_pending is not None:
             await _delete_pending(session, existing_pending, "past_sl")
@@ -4628,6 +4746,35 @@ async def _detect_and_create_waiting_locked(
             df_ltf, setup.direction, cisd.entry_price,
             cisd.stop_loss, cisd.take_profit, fill_from,
         )
+    # 17.12 (LOW_SCORE_TOUCH_SKIP): yeni kayitta skoru esik altindaki dokunus emir yokken oldu -- atla, sonrakine bak.
+    q_at_fill = None
+    if cisd.confirmed and fill_ts is not None:
+        if LOW_SCORE_TOUCH_SKIP and existing_pending is None:
+            first_low = None
+            for _ in range(_LOW_SCORE_TOUCH_MAX):
+                q_at_fill = await _asof_q(fill_ts)
+                if q_at_fill is not None and q_at_fill >= min_score:
+                    break
+                first_low = first_low or (fill_ts, q_at_fill)
+                nxt = _first_post_cisd_fill_ts(
+                    df_ltf, setup.direction, cisd.entry_price,
+                    cisd.stop_loss, cisd.take_profit, fill_ts,
+                )
+                if nxt is None:
+                    fill_ts, q_at_fill = None, None
+                    break
+                fill_ts = nxt
+            if first_low is not None:
+                if getattr(cisd, "orderless_touch_at", None) is None:
+                    cisd.orderless_touch_at = first_low[0]          # signals.orderless_touch_at (izleme)
+                lk = _sticky_key(strategy, setup.symbol, setup.direction, setup.purge_time)
+                if lk not in _LOW_TOUCH_LOGGED:
+                    _LOW_TOUCH_LOGGED.add(lk)
+                    log.info(
+                        "LOW SCORE TOUCH SKIPPED: %s %s retest %s skor=%s (< %s) -- o an emir yoktu, sonraki dokunus %s.",
+                        setup.symbol, setup.direction, first_low[0], first_low[1], min_score,
+                        fill_ts if fill_ts is not None else "bekleniyor",
+                    )
     breach_ts = _first_past_crt_mid_ts(
         df_ltf, setup.direction, cisd.entry_price,
         cisd.invalidation_level, cisd.cisd_time, after_time=setup.purge_time,
@@ -4667,14 +4814,7 @@ async def _detect_and_create_waiting_locked(
     if cisd.confirmed:
         # Skor kilidi (30.11): kayitli WAITING sinyalin dolumu skordan iptal edilmez.
         if fill_ts is not None and not _score_locked(existing_pending, setup):
-            q_at_fill = await _cpu(
-                _quality_score_asof,
-                df_htf, df_ltf, df_1d, setup.symbol, market, strategy,
-                fill_ts, filter_bias,
-                await _corr_ltf_for(bingx_symbol, store, client, ltf_key),
-                cfg["smt_window_hours"], int(cfg.get("max_score", MAX_QUALITY_SCORE)),
-                (setup.direction, setup.purge_time),
-            )
+            q_at_fill = await _asof_q(fill_ts)   # yukarida tanimli (fill_ts varsa), onbellekli
             if q_at_fill is None or q_at_fill < min_score:
                 if existing_pending is not None:
                     await _delete_pending(session, existing_pending, "missed_quality")

@@ -50,6 +50,7 @@ _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("prefill_cov", "ALTER TABLE signals ADD COLUMN prefill_cov INTEGER"),
         ("entry_moved_at", "ALTER TABLE signals ADD COLUMN entry_moved_at DATETIME"),
         ("far_mss_from", "ALTER TABLE signals ADD COLUMN far_mss_from FLOAT"),
+        ("orderless_touch_at", "ALTER TABLE signals ADD COLUMN orderless_touch_at DATETIME"),
         ("rsi_div", "ALTER TABLE signals ADD COLUMN rsi_div INTEGER"),
     ],
     "setup_journal": [

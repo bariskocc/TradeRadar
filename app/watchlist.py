@@ -802,6 +802,62 @@ async def _p_far_mss(db: AsyncSession) -> Progress:
     return Progress(bars=[Bar("MSS'e geçip kapanan 1D işlem", len(closed), 15)], note=note)
 
 
+_ORDERLESS_SINCE = datetime(2026, 12, 17)
+
+
+async def _p_orderless_touch(db: AsyncSession) -> Progress:
+    """17.12: emirsiz dokunus kurallariyla (LOW_SCORE_TOUCH_SKIP + kacan-setup FVG `orderless_until`) acilan 1D sinyaller
+    (signals.orderless_touch_at) vs ayni donemin diger 1D sinyalleri -- kapanan islem R'si."""
+    rows = (await db.execute(select(Signal.orderless_touch_at, Signal.rr_value, Signal.closed_at, Signal.entry_model).where(
+        Signal.timeframe == "1d", Signal.created_at >= _ORDERLESS_SINCE, Signal.entry_filled_time.is_not(None)))).all()
+
+    def _grp(rs):
+        c = [r for r in rs if r.closed_at is not None and r.rr_value is not None]
+        tot = sum(float(r.rr_value) for r in c)
+        w = sum(float(r.rr_value) > 0.05 for r in c)
+        lo = sum(float(r.rr_value) < -0.05 for r in c)
+        return c, tot, f"{len(c)} kapanan {w}W/{len(c) - w - lo}BE/{lo}L {tot:+.1f}R" + (
+            f" ({tot / len(c):+.2f} R/işlem)" if c else "")
+    mine = [r for r in rows if r.orderless_touch_at is not None]
+    c_m, _, txt_m = _grp(mine)
+    _, _, txt_o = _grp([r for r in rows if r.orderless_touch_at is None])
+    fvg = sum(1 for r in mine if r.entry_model == "fvg")
+    note = (f"emirsiz dokunuşla açılan (dolan) {len(mine)}: {txt_m} · FVG'ye taşınan {fvg} · "
+            f"karşılaştırma, diğer 1D (17.12+): {txt_o}")
+    return Progress(bars=[Bar("emirsiz dokunuşla açılıp kapanan 1D işlem", len(c_m), 15)], note=note)
+
+
+async def _p_dyn_bias(db: AsyncSession) -> Progress:
+    """17.12: dinamik bias olcumu (`scanner._dyn_bias_features`, features.dyn_pass_at) -- bugunku motorun almadigi, bias
+    C2'yi gorseydi esigi gecen 1D setuplar: TP once mi SL once mi (24.10 kurali). Kiyas: ayni donemde esigi gecen
+    (skor >= esik, RR >= 2) Journal setuplari."""
+    from app import score_outcome as so
+    t = SetupJournal.__table__
+    res = (await db.execute(select(t).where(t.c.strategy == "1d", t.c.first_seen >= _ORDERLESS_SINCE))).mappings().all()
+    dyn = [r for r in res if '"dyn_pass_at"' in (r["features"] or "")]
+    w = l_ = tpb = 0
+    halves: list[tuple[str, int]] = []
+    for r in dyn:
+        o, _rr = so.outcome_of(r)
+        if o in ("win", "tp_before_entry"):
+            w += 1
+            tpb += o == "tp_before_entry"
+            halves.append((str(r["first_seen"]), 1))
+        elif o == "loss":
+            l_ += 1
+            halves.append((str(r["first_seen"]), 0))
+    base = so.stats([x for x in so.collect(res, strategy="1d")
+                     if (x["pal"].get("score") or 0) >= so.THR["1d"] and x["rr"] >= so.CAND_MIN_RR])
+    halves.sort()
+    h = len(halves) // 2
+    hw = [sum(v for _, v in p) / len(p) * 100 if p else None for p in (halves[:h], halves[h:])]
+    note = (f"dinamik bias ile eşiği geçen {len(dyn)} setup: {w} TP önce ({tpb} dolmadan) / {l_} SL önce"
+            + (f" (%{w / (w + l_) * 100:.0f})" if w + l_ else "")
+            + (f" · yarılar %{hw[0]:.0f} / %{hw[1]:.0f}" if all(v is not None for v in hw) else "")
+            + (f" · kıyas, eşiği geçen 1D (17.12+): %{base['wr']:.0f} ({base['res']} çözülmüş)" if base["res"] else ""))
+    return Progress(bars=[Bar("dinamik bias ile geçen, çözülmüş 1D setup", w + l_, 30)], note=note)
+
+
 async def _p_reclaim_penalty(db: AsyncSession) -> Progress:
     """Zayif C2 geri donusu cezasi (-4) alan, ham skoru esigi gecen, cozulmus Journal setupu -- strateji basina 20.
 
@@ -3662,7 +3718,11 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_ltf_liq_1d_off,
     ),
     WatchItem(
-        key="d1_c2open_revive", status="open", started="02.12", onem=1,
+        key="d1_c2open_revive", status="done", started="02.12", onem=1,
+        result="(17.12) KAPANDI (kullanıcı, \"güzel sinyalleri kaçırıyoruz\" — XAUUSD 1D SHORT 14.12 TP, US500 1D LONG 16.12): "
+               "tetik beklenmeden kural canlıya alındı — yeni kayıtta skoru eşik altındaki dokunuş dolum sayılmaz, setup "
+               "sonraki dokunuşu bekler (scanner.LOW_SCORE_TOUCH_SKIP). Potansiyel kayıtlarında bu kapıda dolan 10 işlem 3 TP / "
+               "5 SL / 2 BE, +2.6R.",
         title="1D: C2 açıkken düşük skorla girişe değip elenen setup — C2 kapanınca diriltilsin mi?",
         trigger="20 çözülmüş setup (1D 11.11+, kapanış skoru ≥ sinyal eşiği, RR ≥ 2, giriş C2 açıkken test edildi): TP önce oranı "
                 "kapıyı geçmiş 1D tabanından en fazla 5 puan geride VE dolum bazlı R/işlem ≥ 0 VE iki yarıda aynı yön → "
@@ -4009,6 +4069,25 @@ ITEMS: list[WatchItem] = [
         measure="/izleme sayacı (not satırı) · /skor-tablosu?tf=1d · karşı-olgu IZLEME \"1D yeni skor tablosu — karşı-olgu\"",
         md="1D yeni skor tablosu — karşı-olgu (11.11.2026, kullanıcı: \"4H gibi 1D'yi de düzeltelim\")",
         progress_fn=_p_score_v2_for("1d"),
+    ),
+    WatchItem(
+        key="orderless_touch_1d", status="open", started="17.12", onem=0,
+        title="1D emirsiz dokunuş kuralları (skor eşik altındayken dokunuş dolum değil + FVG geçişi) — tuttu mu?",
+        trigger="emirsiz dokunuşla açılıp kapanan 15 1D işlem: R/işlem diğer 1D işlemlerinden 0.5R'den fazla geride VE "
+                "toplam R ≤ 0 → kuralı kapatma önerisi (scanner.LOW_SCORE_TOUCH_SKIP = False); aksi halde kalır",
+        measure="/izleme sayacı · signals.orderless_touch_at (son emirsiz dokunuş) · log LOW SCORE TOUCH SKIPPED",
+        md="1D emirsiz dokunuş kuralları canlıda — tuttu mu? (17.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_orderless_touch,
+    ),
+    WatchItem(
+        key="dyn_bias_1d", status="open", started="17.12", onem=0,
+        title="1D dinamik bias (C2 açıkken bias C2'yi görsün) — tuttu mu?",
+        trigger="dinamik bias ile eşiği geçen (bugünkü motor almıyor) 30 çözülmüş 1D setup: TP önce oranı eşiği geçen 1D "
+                "setuplarından en fazla 5 puan geride VE iki yarıda aynı yön → dinamik bias'ı motora alma önerisi "
+                "(dolum bazlı R'yi de söyle); 5 puandan fazla gerideyse bias aynı kalır",
+        measure="/izleme sayacı · Journal features.bias_dyn / score_dyn / dyn_pass_at · log DYN BIAS PASS",
+        md="1D dinamik bias — C2 açıkken bias C2'yi görsün mü? (17.12.2026, kullanıcı; ÖNCEDEN YAZILDI)",
+        progress_fn=_p_dyn_bias,
     ),
     WatchItem(
         key="far_entry_mss", status="open", started="12.12", onem=0,

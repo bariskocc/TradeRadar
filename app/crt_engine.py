@@ -1030,6 +1030,8 @@ def _calc_live_setup_bias(
         # "0 puan" ile "bakilamadi"yi ayirmak icin uygunluk bayraklari (bkz. score_parts).
         "ifvg_checked": int(ifvg_checked),
         "bias_checked": int(df_1d is not None and not df_1d.empty),
+        # 17.12: bias NEUTRAL olsaydi reversal-at-PD +2 alir miydi (major PD + dogru renk / doji) -- dinamik bias olcumu
+        "rev_pd_ok": int(bool(has_major_pd and (correct_c2 or doji_c2))),
         **v2_feats,
     }
     return bias, score, parts, features
