@@ -4575,6 +4575,7 @@ async def _detect_and_create_waiting_locked(
         return _ASOF_SCORE_CACHE[ck]
 
     runaway = None
+    orderless_until = None
     if _runaway_on(strategy) and cisd.confirmed:
         # 17.12 (US500 1D 16.12): emirsiz dokunus kacan-setup kuralini kapatmasin. Yeni kayitta skoru esik altindaki
         # dokunuslar (LOW_SCORE_TOUCH_SKIP), kayitli bekleyen sinyalde kayittan once kapanmis mumlar emirsizdi.
@@ -4690,6 +4691,11 @@ async def _detect_and_create_waiting_locked(
         _as_utc(setup.purge_time) + timedelta(hours=float(cfg["c2_hours"]))
         if cfg.get("require_c2_closed") and setup.purge_time is not None else None
     )
+    # 17.12 (KAS 1D LONG 15.12): emirsiz dokunus (skor esik altindaydi / sinyal kayitli degildi) %80 kurali icin de dolum
+    # degildir -- yoksa sonrasindaki %92 kosu "dolumdan sonraki kazanc" sayiliyor, sinyal TP'nin dibinde WAITING doguyordu.
+    if orderless_until is not None:
+        _of = _as_utc(orderless_until) + pd.Timedelta(cfg["ltf"]).to_pytimedelta()
+        near_fill_from = _of if near_fill_from is None else max(_as_utc(near_fill_from), _of)
     base_entry, base_rr, base_model, base_sl = None, None, None, None
     if runaway is not None:
         base_entry, base_rr, base_model = cisd.entry_price, planned_rr, getattr(cisd, "entry_model", None) or "cisd"
