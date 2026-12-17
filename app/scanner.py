@@ -2806,7 +2806,6 @@ def _runaway_fvg_entry(
     keep: float | None = None,
     keep_sl: float | None = None,
     orderless_until=None,
-    keep_since=None,
 ) -> dict | None:
     """Kacan setup (03.12, RUNAWAY_FVG_TFS): {"entry", "sl", "moved", "bar"} ya da None (gecis yok).
     `sl` (13.12): RUNAWAY_LEG_STOP ise FVG'nin bacagi, degilse motorun SL'i (`stop_loss`, C2 ucu).
@@ -2818,8 +2817,9 @@ def _runaway_fvg_entry(
     `orderless_until` (17.12, US500 1D 16.12): bu mumun (acilis zamani) dahil oncesindeki dokunuslar EMIRSIZDI (skor esik
     altindaydi / sinyal kayitli degildi) -- "girise dondu" kontrolu ve %50 kosusu ondan sonraki mumlardan bakilir.
     17.12 (EURCHF 1D SHORT 15.12): %80 kurali (PREFILL_TP_CANCEL_FRAC) FVG emrine de uygulanir -- FVG olustuktan sonra fiyat
-    FVG girisinden TP'ye giden yolun %80'ini gorduyse o FVG aday degil; korunan emirde (`keep`) emrin kondugu andan
-    (`keep_since`) bakilir. Eskiden uygun FVG varsa near_tp iptali hic calismiyordu (EURCHF %89 kosmustu, emir motorun
+    FVG girisinden TP'ye giden yolun %80'ini gorduyse o FVG aday degil; korunan emirde (`keep`) CISD'den bakilir -- emrin
+    kondugu andan bakmak EURCHF'i kacirdi (%89 kosu emirden once). FVG geride kalan bosluk oldugu icin olusmadan onceki
+    mumlar oranin gerisinde kalir; CISD'den olcmek pratikte "FVG olustugundan beri" ile ayni. Eskiden uygun FVG varsa near_tp iptali hic calismiyordu (EURCHF %89 kosmustu, emir motorun
     girisinin 0.6 pip yanindaki FVG'ye kondu)."""
     work = _closed_ltf_bars(df_ltf) if df_ltf is not None and not df_ltf.empty else None
     if work is None or len(work) < 5 or cisd_time is None:
@@ -2842,9 +2842,7 @@ def _runaway_fvg_entry(
     keep_dead = False
     if keep is not None and PREFILL_FVG_NEAR_TP:
         kp = sg * float(keep)
-        ks = int(work.index.searchsorted(_asof_index(work, keep_since), side="right")) - 1 if keep_since is not None else s0
-        ks = min(n - 1, max(cb, ks))
-        if H[ks:].max() >= kp + PREFILL_TP_CANCEL_FRAC * (tp - kp):
+        if H[cb:].max() >= kp + PREFILL_TP_CANCEL_FRAC * (tp - kp):
             keep, keep_sl, keep_dead = None, None, True  # korunan FVG emrinden %80 kosuldu -- yalniz daha yakin FVG gecebilir
     if keep is None and not keep_dead:
         if s0 + 1 < n and L[s0 + 1:].min() <= e0:
@@ -4617,7 +4615,6 @@ async def _detect_and_create_waiting_locked(
                 _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
                 cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep, keep_sl,
                 orderless_until,
-                (_as_utc(existing_pending.entry_moved_at) or _as_utc(existing_pending.created_at)) if keep is not None else None,
             )
 
     ts_info = _tight_stop_info(cisd.entry_price, cisd.stop_loss, df_ltf, cfg, setup.market_type)
