@@ -397,7 +397,9 @@ STRATEGY_CFG = {
         # mumunu paylasiyor, 1 coin basina 1 kripto 1D sinyali birakiyordu; kume limiti (2) ile tutarli. 4H'te 1 kalir.
         # 12.12 (kullanici: "sinyal sayisi artsin"): 2 -> 3. Journal 11.11-12.12: limitin eledigi skor >= 6, RR >= 2 setuplar
         # 14 TP / 4 SL (TP once, kapilari gecenler %61); dolan 7, +3.2R, iki yarida arti. Yalniz DOLMUS kopya sayilir (03.12).
-        "same_setup_max": 3,
+        # 17.12 (kullanici: "bu limit 1 olsun" -- POL + CRV 1D LONG, C1 10.12, ikisi SL, -2R): 3 -> 1. Yeni setup dolmamis
+        # kopyayi yalniz daha yuksek skorla (esitlikte RR) yerinden eder (SAME_SETUP_BEST_WINS).
+        "same_setup_max": 1,
         # 12.12 (kullanici karari): bugunku girisin RR'si bunun USTUNDEYSE fiyata daha yakin, kirilmis MSS (swing ucu) RR >= 2
         # ise giris MSS olur (`_far_entry_to_mss`). None = kapali.
         "far_entry_mss_rr": FAR_ENTRY_MSS_RR,
@@ -1124,6 +1126,8 @@ _SCORE_RELEASE_LOGGED: set[tuple] = set()
 # dolan 10 islem 3 TP / 5 SL / 2 BE, +2.6R. Kayitli bekleyen sinyalde eski kural (emir gercekten bekliyordu).
 # False yapmak eski davranisi geri getirir.
 LOW_SCORE_TOUCH_SKIP = True
+# 17.12 (kullanici, EURCHF 1D SHORT 15.12): TP yolunun %80'i kurali kacan-setup FVG emrine de -- `_runaway_fvg_entry`.
+PREFILL_FVG_NEAR_TP = True
 _LOW_SCORE_TOUCH_MAX = 48            # sembol/tespit basina en fazla bu kadar dokunus skorlanir (1h'te 2 gun)
 _ASOF_SCORE_CACHE: dict[tuple, int | None] = {}   # gecmis an icin as-of skor degismez; her tespitte yeniden hesaplanmasin
 _LOW_TOUCH_LOGGED: set[tuple] = set()
@@ -2802,6 +2806,7 @@ def _runaway_fvg_entry(
     keep: float | None = None,
     keep_sl: float | None = None,
     orderless_until=None,
+    keep_since=None,
 ) -> dict | None:
     """Kacan setup (03.12, RUNAWAY_FVG_TFS): {"entry", "sl", "moved", "bar"} ya da None (gecis yok).
     `sl` (13.12): RUNAWAY_LEG_STOP ise FVG'nin bacagi, degilse motorun SL'i (`stop_loss`, C2 ucu).
@@ -2811,7 +2816,11 @@ def _runaway_fvg_entry(
     `keep`: emir daha once FVG'ye gecmisse o seviye -- yalniz fiyata daha yakin FVG onun yerini alir, derine inmez.
     `bar`: karar verilen son kapanmis mum (emir ondan sonraki mumdan canli).
     `orderless_until` (17.12, US500 1D 16.12): bu mumun (acilis zamani) dahil oncesindeki dokunuslar EMIRSIZDI (skor esik
-    altindaydi / sinyal kayitli degildi) -- "girise dondu" kontrolu ve %50 kosusu ondan sonraki mumlardan bakilir."""
+    altindaydi / sinyal kayitli degildi) -- "girise dondu" kontrolu ve %50 kosusu ondan sonraki mumlardan bakilir.
+    17.12 (EURCHF 1D SHORT 15.12): %80 kurali (PREFILL_TP_CANCEL_FRAC) FVG emrine de uygulanir -- FVG olustuktan sonra fiyat
+    FVG girisinden TP'ye giden yolun %80'ini gorduyse o FVG aday degil; korunan emirde (`keep`) emrin kondugu andan
+    (`keep_since`) bakilir. Eskiden uygun FVG varsa near_tp iptali hic calismiyordu (EURCHF %89 kosmustu, emir motorun
+    girisinin 0.6 pip yanindaki FVG'ye kondu)."""
     work = _closed_ltf_bars(df_ltf) if df_ltf is not None and not df_ltf.empty else None
     if work is None or len(work) < 5 or cisd_time is None:
         return None
@@ -2830,7 +2839,14 @@ def _runaway_fvg_entry(
     s0 = cb
     if orderless_until is not None:
         s0 = min(n - 1, max(cb, int(work.index.searchsorted(_asof_index(work, orderless_until), side="right")) - 1))
-    if keep is None:
+    keep_dead = False
+    if keep is not None and PREFILL_FVG_NEAR_TP:
+        kp = sg * float(keep)
+        ks = int(work.index.searchsorted(_asof_index(work, keep_since), side="right")) - 1 if keep_since is not None else s0
+        ks = min(n - 1, max(cb, ks))
+        if H[ks:].max() >= kp + PREFILL_TP_CANCEL_FRAC * (tp - kp):
+            keep, keep_sl, keep_dead = None, None, True  # korunan FVG emrinden %80 kosuldu -- yalniz daha yakin FVG gecebilir
+    if keep is None and not keep_dead:
         if s0 + 1 < n and L[s0 + 1:].min() <= e0:
             return None                                # motorun girisine donmus -- normal dolum yolu
         if H[s0:].max() < e0 + RUNAWAY_SWITCH_FRAC * (tp - e0):
@@ -2854,6 +2870,8 @@ def _runaway_fvg_entry(
             f_sl = sg * round(sg * f_sl, _dec)                     # fiyatin ondalik sayisina (gosterim; borsa kendi adimina yuvarlar)
         if (tp - f_hi) / (f_hi - f_sl) < RUNAWAY_MIN_RR:
             continue
+        if PREFILL_FVG_NEAR_TP and k + 2 < n and H[k + 2:].max() >= f_hi + PREFILL_TP_CANCEL_FRAC * (tp - f_hi):
+            continue                                   # FVG olustuktan sonra TP yolunun %80'i goruldu (17.12)
         if best is None or f_hi > best[0]:
             best = (f_hi, f_sl)
     bar = work.index[-1].to_pydatetime()
@@ -4599,6 +4617,7 @@ async def _detect_and_create_waiting_locked(
                 _runaway_fvg_entry, df_ltf, setup.direction, cisd.entry_price, cisd.stop_loss, cisd.take_profit,
                 cisd.cisd_time, fx_session.ltf_c2_start(setup.purge_time, cfg["c2_hours"]), keep, keep_sl,
                 orderless_until,
+                (_as_utc(existing_pending.entry_moved_at) or _as_utc(existing_pending.created_at)) if keep is not None else None,
             )
 
     ts_info = _tight_stop_info(cisd.entry_price, cisd.stop_loss, df_ltf, cfg, setup.market_type)

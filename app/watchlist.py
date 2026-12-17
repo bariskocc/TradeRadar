@@ -4099,7 +4099,10 @@ ITEMS: list[WatchItem] = [
         progress_fn=_p_far_mss,
     ),
     WatchItem(
-        key="d1_supply_1212", status="open", started="12.12", onem=0,
+        key="d1_supply_1212", status="done", started="12.12", onem=0,
+        result="(17.12) Kullanıcı kararı: limit 1 (POL + CRV 1D LONG, C1 10.12, ikisi SL, −2R). Karar anında 11.11+ ikinci dolan "
+               "kopyalar 3 işlem +1.0R (TAO+ADA +3.6R, AVAX+SUI −1R, POL+CRV −2R) — örneklem karar için yetmiyordu, "
+               "kullanıcı kuralı daralttı. Skor sırası (yüksek skor dolmamış kopyanın yerini alır) kalır.",
         title="1D aynı setup limiti 3 + skor sırası (motor = BingX) — tuttu mu?",
         trigger="aynı setupun 3. dolan kopyası 10 kapanan 1D işlem: R/işlem ≤ 0 → same_setup_max 2'ye dönüş kullanıcıya; "
                 "> 0 → kalır",

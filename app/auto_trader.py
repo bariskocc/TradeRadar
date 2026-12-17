@@ -7,7 +7,7 @@ Kurallar (kullanici kararlari 09.12):
 - Yalniz AUTO_TRADE_TFS (1d) ve skor >= motorun esigi (13.12'den beri birebir, `min_score_for`; 09.12-13.12 7'ydi). Emir yalniz motor sinyali `waiting_entry`
   iken girilir (limit + bagli SL/TP). Sira PUANA gore (esitlikte RR): yer yoksa daha yuksek puanli sinyal en dusuk puanli
   DOLMAMIS emrin yerini alir (`outranked`, yer acilinca yeniden denenir); acik pozisyon yerinden edilmez.
-- Altcoinde ayni setup (TF + yon + C1 + C2 mumu) en fazla `scanner.STRATEGY_CFG[tf]["same_setup_max"]` (1D 3) emir / pozisyon
+- Altcoinde ayni setup (TF + yon + C1 + C2 mumu) en fazla `scanner.STRATEGY_CFG[tf]["same_setup_max"]` (1D 1, 17.12'den beri) emir / pozisyon
   (kapanmislar dahil) -- 12.12, kullanici: motorla birebir ayni kural. Kota doluyken yenisi dolmamis en zayif kardesten kesin
   iyiyse (skor, esitlikte RR) onun yerini alir, degilse `same_setup`; dolmus / kapanmis kardes yerinden edilmez. BTC/ETH ve kripto
   disi muaf. (09.12-12.12: anahtar TF + yon + C1, tek emir.)
