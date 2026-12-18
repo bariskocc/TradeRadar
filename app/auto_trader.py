@@ -22,7 +22,8 @@ Kurallar (kullanici kararlari 09.12):
 - 18.12 (kullanici, CFX 1D #411): motor sinyali hic WAITING olmadan AKTIF dogduysa (gecmis dolum / backfill) ya da bot o arada
   calismiyorduysa (durmus / IP whitelist disi) -> MARKET emir + bagli SL/TP, yalniz borsanin anlik fiyatindan RR >= motorun min
   RR'si (2) kaliyorsa, dolumdan sonra en fazla MARKET_LATE_MAX, BE / kismi kar olmamis sinyalde. RR yetmezse `late_rr` ve her turda
-  tekrar bakilir (fiyat geri gelirse girer). Boyut market fiyatina gore (risk ayni).
+  tekrar bakilir (fiyat geri gelirse girer). Yer yoksa (no_margin / max_positions / symbol_busy / same_setup ...) bekleyen
+  sinyaldeki gibi her turda tekrar denenir. Boyut market fiyatina gore (risk ayni).
 - 15 dk'da 5 hatali istek -> islem kendini durdurur (BingX IP kilidi 10'da; canli veri akisi da ayni IP'de).
 
 Borsadan donen alan adlari ccxt'den; BingX resmi dokumani okunamadi -- tmp/tmp_bingx_demo_check.py demo hesapta
@@ -56,7 +57,7 @@ MAJORS = ("BTC-USDT", "ETH-USDT")   # ayni yapi kurali yalniz altcoinde
 ACTIVE_ROWS = ("pending", "open")
 WORKING = "CONTRACT_PRICE"   # SL/TP tetigi son fiyat (motor mumlari son fiyattan)
 MARKET_LATE_MAX = timedelta(hours=12)   # 18.12: aktif dogmus sinyale market giris en gec dolumdan bu kadar sonra
-MARKET_RETRY_SKIPS = ("ip_wait", "late_rr")   # aktif sinyalde market giris bu satirlarda tekrar denenir
+MARKET_RETRY_SKIPS = RETRY_SKIPS + ("late_rr",)   # aktif sinyalde market giris bu satirlarda tekrar denenir (yer acilinca da)
 FINALIZE_WAIT = timedelta(minutes=10)   # 13.12: cikis emri borsa gecmisinde bu kadar gorunmezse eldekiyle kapat
 
 
@@ -354,7 +355,7 @@ class AutoTrader:
     # ── yeni emir ──
     @staticmethod
     def _market_candidate(s: Signal, r, now: datetime) -> bool:
-        """18.12: aktif sinyale market giris adayi mi? Borsada hic emri yok (ya da IP / RR beklemesi), dolum taze,
+        """18.12: aktif sinyale market giris adayi mi? Borsada hic emri yok (ya da tekrar denenen skip: IP / RR / yer), dolum taze,
         motor BE / kismi kar almamis."""
         if r is not None and not (r.status == "skipped" and r.skip_reason in MARKET_RETRY_SKIPS):
             return False
