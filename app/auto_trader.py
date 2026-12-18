@@ -19,6 +19,10 @@ Kurallar (kullanici kararlari 09.12):
   cekti) -> borsadaki SL girise tasinir. Motor `week_close` -> pozisyon market kapatilir.
 - Dolum ve cikis BORSANIN gercegi: motor doldu dese de borsada dolmadiysa emir bekler; motor kapanip borsada hala
   dolmamissa iptal. Borsada acik pozisyon motor sinyali silinse de SL/TP'siyle yasar (FX'te Cuma 16:55 NY'de kapatilir).
+- 18.12 (kullanici, CFX 1D #411): motor sinyali hic WAITING olmadan AKTIF dogduysa (gecmis dolum / backfill) ya da bot o arada
+  calismiyorduysa (durmus / IP whitelist disi) -> MARKET emir + bagli SL/TP, yalniz borsanin anlik fiyatindan RR >= motorun min
+  RR'si (2) kaliyorsa, dolumdan sonra en fazla MARKET_LATE_MAX, BE / kismi kar olmamis sinyalde. RR yetmezse `late_rr` ve her turda
+  tekrar bakilir (fiyat geri gelirse girer). Boyut market fiyatina gore (risk ayni).
 - 15 dk'da 5 hatali istek -> islem kendini durdurur (BingX IP kilidi 10'da; canli veri akisi da ayni IP'de).
 
 Borsadan donen alan adlari ccxt'den; BingX resmi dokumani okunamadi -- tmp/tmp_bingx_demo_check.py demo hesapta
@@ -47,10 +51,12 @@ MMR = 0.005            # bakim marji orani varsayimi (Faz 0'da borsadan okunacak
 LIQ_BUFFER = 0.003     # likidasyon SL'nin bu kadar otesinde kalsin
 DEFAULT_MAX_LEV = 20   # borsa max kaldiraci okunamazsa
 MAX_ERRORS = 5         # 15 dk'da bu kadar hatali istek -> dur
-RETRY_SKIPS = ("no_margin", "max_positions", "symbol_busy", "replace", "low_score", "outranked", "same_setup")
+RETRY_SKIPS = ("no_margin", "max_positions", "symbol_busy", "replace", "low_score", "outranked", "same_setup", "ip_wait")
 MAJORS = ("BTC-USDT", "ETH-USDT")   # ayni yapi kurali yalniz altcoinde
 ACTIVE_ROWS = ("pending", "open")
 WORKING = "CONTRACT_PRICE"   # SL/TP tetigi son fiyat (motor mumlari son fiyattan)
+MARKET_LATE_MAX = timedelta(hours=12)   # 18.12: aktif dogmus sinyale market giris en gec dolumdan bu kadar sonra
+MARKET_RETRY_SKIPS = ("ip_wait", "late_rr")   # aktif sinyalde market giris bu satirlarda tekrar denenir
 FINALIZE_WAIT = timedelta(minutes=10)   # 13.12: cikis emri borsa gecmisinde bu kadar gorunmezse eldekiyle kapat
 
 
@@ -220,9 +226,11 @@ class AutoTrader:
         await asyncio.sleep(60)   # acilista bootstrap REST'iyle yarismasin
         while True:
             try:
-                if not self.paused:
+                client = self.get_client()
+                # 18.12: IP whitelist disi (VPN) -> tur atlanir; IP_PROBE_SEC'te bir tek istekle denenir, izinliyse tur doner
+                if not self.paused and (not client.ip_blocked or (client.ip_probe_due() and await client.probe_ip())):
                     async with async_session() as db:
-                        await self.sync_once(db, self.get_client())
+                        await self.sync_once(db, client)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -237,7 +245,14 @@ class AutoTrader:
                                  .where(ExchangeOrder.status == "closed"))).all()
         return config.AUTO_TRADE_CAPITAL + sum((p or 0.0) - (f or 0.0) + (fu or 0.0) for p, f, fu in rows)
 
+    @staticmethod
+    def _fail(client: BingXTradeClient, reason: str) -> tuple[str, str]:
+        """Emir adimi basarisiz: IP whitelist disiysa (VPN) kalici hata degil, IP donunce tekrar denenir."""
+        return ("skipped", "ip_wait") if getattr(client, "ip_blocked", False) else ("error", reason)
+
     async def _guard(self, client: BingXTradeClient) -> bool:
+        if getattr(client, "ip_blocked", False):
+            return False
         if client.recent_errors() >= MAX_ERRORS:
             self.pause(f"15 dk'da {client.recent_errors()} hatali istek (IP kilidi korumasi)")
             return False
@@ -312,14 +327,18 @@ class AutoTrader:
             # Yeni emirler
             known = {r.signal_id: r for r in (await db.execute(select(ExchangeOrder))).scalars().all()}
             for s in sorted(sigs, key=lambda x: (rank_of(x), -((_naive(x.created_at) or datetime.min).timestamp())), reverse=True):
-                if s.status != "waiting_entry":
-                    continue
                 r = known.get(s.id)
-                if r is not None and not (r.status == "skipped" and r.skip_reason in RETRY_SKIPS):
+                market = s.status == "active"
+                if market:
+                    if not self._market_candidate(s, r, now):
+                        continue
+                elif s.status != "waiting_entry":
+                    continue
+                elif r is not None and not (r.status == "skipped" and r.skip_reason in RETRY_SKIPS):
                     continue
                 if not await self._guard(client):
                     break
-                await self._try_place(db, client, s, r, specs, summary, now)
+                await self._try_place(db, client, s, r, specs, summary, now, market=market)
 
             # Motor R'si (kapanmis sinyaller)
             for r in (await db.execute(select(ExchangeOrder).where(
@@ -333,7 +352,20 @@ class AutoTrader:
             return summary
 
     # ── yeni emir ──
-    async def _try_place(self, db, client, s: Signal, row, specs, summary, now):
+    @staticmethod
+    def _market_candidate(s: Signal, r, now: datetime) -> bool:
+        """18.12: aktif sinyale market giris adayi mi? Borsada hic emri yok (ya da IP / RR beklemesi), dolum taze,
+        motor BE / kismi kar almamis."""
+        if r is not None and not (r.status == "skipped" and r.skip_reason in MARKET_RETRY_SKIPS):
+            return False
+        filled = _naive(s.entry_filled_time)
+        if filled is None or _naive(now) - filled > MARKET_LATE_MAX:
+            return False
+        if s.partial_time is not None or s.initial_stop_loss is None or s.stop_loss is None:
+            return False
+        return abs(s.stop_loss - s.initial_stop_loss) <= abs(s.initial_stop_loss) * 1e-9
+
+    async def _try_place(self, db, client, s: Signal, row, specs, summary, now, market: bool = False):
         bsym, _ = from_display_symbol(s.symbol)
         if row is None:
             row = ExchangeOrder(signal_id=s.id, symbol=s.symbol, bingx_symbol=bsym, timeframe=s.timeframe,
@@ -361,6 +393,23 @@ class AutoTrader:
         active = list((await db.execute(select(ExchangeOrder).where(ExchangeOrder.status.in_(ACTIVE_ROWS)))).scalars().all())
         if any(a.bingx_symbol == bsym for a in active):
             return skip("symbol_busy")
+        entry = s.entry_price
+        if market:
+            if is_session_symbol(bsym) and _ny_friday_close_near(now):
+                return skip("late_rr")
+            px = await self._call(client, client.ticker_price(bsym), what="price")
+            if not px:
+                return skip("late_rr")
+            from app.scanner import _min_rr_for_market
+            sign = 1 if s.direction == "LONG" else -1
+            risk, reward = sign * (px - s.stop_loss), sign * (s.take_profit - px)
+            rr_now = reward / risk if risk > 0 and reward > 0 else 0.0
+            if rr_now < _min_rr_for_market(s.market_type):
+                if row.skip_reason != "late_rr":
+                    log.info("AUTO MARKET BEKLE: %s %s #%s fiyat %s RR %.2f < %.1f", s.symbol, s.direction, s.id, px,
+                             rr_now, _min_rr_for_market(s.market_type))
+                return skip("late_rr")
+            entry = px
         balance = await self.virtual_balance(db)
         if bsym not in self._max_lev:
             lv = await self._call(client, client.get_leverage(bsym), what="getLeverage") or {}
@@ -369,7 +418,7 @@ class AutoTrader:
                 self._max_lev[bsym] = int(float(lv.get(key) or lv.get("maxLeverage") or DEFAULT_MAX_LEV))
             except (TypeError, ValueError):
                 self._max_lev[bsym] = DEFAULT_MAX_LEV
-        sz = size_order(balance, config.AUTO_TRADE_RISK_PCT, s.entry_price, s.stop_loss, spec, self._max_lev[bsym])
+        sz = size_order(balance, config.AUTO_TRADE_RISK_PCT, entry, s.stop_loss, spec, self._max_lev[bsym])
         if not sz.ok:
             return skip(sz.reason)
         # Yer: 5 islem + marj siniri. Sigmiyorsa daha dusuk puanli DOLMAMIS emirleri (en dusuk once) yerinden etmeyi planla;
@@ -412,37 +461,37 @@ class AutoTrader:
             mt = await self._call(client, client.get_margin_type(bsym), row, "getMarginType") or {}
             if str(mt.get("marginType", "")).upper() != "ISOLATED":
                 if await self._call(client, client.set_margin_isolated(bsym), row, "marginType") is None:
-                    row.status, row.skip_reason = "error", "margin_type"
+                    row.status, row.skip_reason = self._fail(client, "margin_type")
                     return
             self._isolated.add(bsym)
         if self._lev_set.get((bsym, side_pos)) != sz.leverage:
             if await self._call(client, client.set_leverage(bsym, side_pos, sz.leverage), row, "leverage") is None:
-                row.status, row.skip_reason = "error", "leverage"
+                row.status, row.skip_reason = self._fail(client, "leverage")
                 return
             self._lev_set[(bsym, side_pos)] = sz.leverage
 
         pp = spec.get("price_prec", 8)
         cid = f"tr{s.id}t{int(now.timestamp())}"   # yeniden girislerde benzersiz
         side = "BUY" if s.direction == "LONG" else "SELL"
-        params = dict(symbol=bsym, side=side, positionSide=side_pos, type="LIMIT",
-                      price=_fmt(s.entry_price, pp), quantity=_fmt(sz.qty, spec.get("qty_prec", 8)),
-                      timeInForce="GTC", clientOrderId=cid,
+        lim = {} if market else {"price": _fmt(s.entry_price, pp), "timeInForce": "GTC"}
+        params = dict(symbol=bsym, side=side, positionSide=side_pos, type="MARKET" if market else "LIMIT",
+                      quantity=_fmt(sz.qty, spec.get("qty_prec", 8)), clientOrderId=cid, **lim,
                       stopLoss={"type": "STOP_MARKET", "stopPrice": float(_fmt(s.stop_loss, pp)), "workingType": WORKING},
                       takeProfit={"type": "TAKE_PROFIT_MARKET", "stopPrice": float(_fmt(s.take_profit, pp)), "workingType": WORKING})
         o = await self._call(client, client.place_order(**params), row, "order")
         if o is None:
-            row.status, row.skip_reason = "error", "order"
+            row.status, row.skip_reason = self._fail(client, "order")
             return
         row.status, row.skip_reason = "pending", None
         row.order_id = str(o.get("orderId") or "")
         row.client_order_id = cid
         row.entry_price, row.stop_loss, row.initial_stop_loss, row.take_profit = (
-            s.entry_price, s.stop_loss, s.stop_loss, s.take_profit)
+            entry, s.stop_loss, s.stop_loss, s.take_profit)
         row.qty, row.leverage, row.margin, row.risk_usd = sz.qty, sz.leverage, sz.margin, sz.risk_usd
         row.balance_at_order, row.last_error, row.updated_at = balance, None, now
         summary["placed"] += 1
-        log.info("AUTO ORDER: %s %s #%s limit %s SL %s TP %s qty %s %dx marj $%.2f risk $%.2f", s.symbol, s.direction,
-                 s.id, params["price"], s.stop_loss, s.take_profit, params["quantity"], sz.leverage, sz.margin, sz.risk_usd)
+        log.info("AUTO ORDER: %s %s #%s %s %s SL %s TP %s qty %s %dx marj $%.2f risk $%.2f", s.symbol, s.direction,
+                 s.id, "market" if market else "limit", _fmt(entry, pp), s.stop_loss, s.take_profit, params["quantity"], sz.leverage, sz.margin, sz.risk_usd)
 
     # ── bekleyen emir ──
     async def _sync_pending(self, db, client, r: ExchangeOrder, s, open_ids, positions, specs, summary):
@@ -678,6 +727,8 @@ class AutoTrader:
             "configured": self.configured, "enabled": self.enabled, "flag": config.AUTO_TRADE_ENABLED,
             "demo": config.AUTO_TRADE_DEMO, "running": self._task is not None and not self._task.done(),
             "paused": self.paused, "pause_reason": self.pause_reason,
+            "ip_blocked": bool(c and c.ip_blocked), "ip_blocked_ip": c.ip_blocked_ip if c else "",
+            "ip_blocked_since": c.ip_blocked_since if c else None,
             "last_sync": self.last_sync, "last_error": self.last_error, "last_summary": self.last_summary,
             "errors_15m": c.recent_errors() if c else 0, "requests": c.requests if c else 0,
             "capital": config.AUTO_TRADE_CAPITAL, "risk_pct": config.AUTO_TRADE_RISK_PCT, "min_score": min_score_for((config.AUTO_TRADE_TFS or ("1d",))[0], None),

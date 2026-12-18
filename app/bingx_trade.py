@@ -29,6 +29,12 @@ ERROR_WINDOW_SEC = 15 * 60
 # (fark 10 dk'da bir ya da 109400'de yeniden olculur) + genis recvWindow.
 RECV_WINDOW_MS = 10_000
 TIME_SYNC_SEC = 600
+# 18.12 (kullanici): is geregi VPN acilinca cikis IP'si API anahtarinin whitelist'inde olmuyor -> BingX 100419 donuyor;
+# 5 hata auto trade'i durdurmustu (16.12, 17.12), elle Resume gerekiyordu ve CFX 1D bu arada kacti. Artik 100419 gelince
+# imzali istek atilmaz (istek yerelde reddedilir, sayaca yazilmaz); IP_PROBE_SEC'te bir tek imzali okuma ile IP denenir,
+# izinli olunca kendiliginden devam. 100419 hata sayacina yazilmaz (deneme 15 dk'da en fazla 3 istek).
+IP_NOT_WHITELISTED = "100419"
+IP_PROBE_SEC = 300
 
 
 class BingXError(Exception):
@@ -51,6 +57,43 @@ class BingXTradeClient:
         self._specs_at = 0.0
         self.time_offset_ms = 0            # BingX sunucu saati - yerel saat
         self._time_synced_at = None        # monotonic; None = hic olculmedi
+        self.ip_blocked_since = None       # duvar saati (datetime); None = IP izinli
+        self.ip_blocked_ip = ""            # BingX'in mesajindaki istek IP'si
+        self._ip_next_probe = 0.0          # monotonic
+
+    # ── IP whitelist ──
+    @property
+    def ip_blocked(self) -> bool:
+        return self.ip_blocked_since is not None
+
+    def ip_probe_due(self) -> bool:
+        return self.ip_blocked and time.monotonic() >= self._ip_next_probe
+
+    def _mark_ip_blocked(self, msg: str) -> None:
+        import re
+        from datetime import datetime, timezone
+        m = re.search(r"IP\s+([0-9a-fA-F:.]+)", msg or "")
+        ip = m.group(1) if m else ""
+        if not self.ip_blocked:
+            self.ip_blocked_since = datetime.now(timezone.utc)
+            log.warning("AUTO TRADE IP whitelist disi (%s) -- imzali istek atilmiyor, %d dk'da bir deneniyor",
+                        ip or "?", IP_PROBE_SEC // 60)
+        self.ip_blocked_ip = ip or self.ip_blocked_ip
+        self._ip_next_probe = time.monotonic() + IP_PROBE_SEC
+
+    def _clear_ip_blocked(self) -> None:
+        if self.ip_blocked:
+            log.info("AUTO TRADE IP tekrar izinli -- devam")
+        self.ip_blocked_since, self.ip_blocked_ip = None, ""
+
+    async def probe_ip(self) -> bool:
+        """IP whitelist'e dondu mu? Tek imzali okuma (pozisyon modu). True = izinli."""
+        self._ip_next_probe = time.monotonic() + IP_PROBE_SEC
+        try:
+            await self._request("GET", "/openApi/swap/v1/positionSide/dual", _probe=True)
+        except BingXError:
+            return False
+        return True
 
     # ── yardimcilar ──
     def recent_errors(self) -> int:
@@ -97,10 +140,17 @@ class BingXTradeClient:
         self._time_synced_at = time.monotonic()
 
     async def _request(self, method: str, path: str, params: dict | None = None, signed: bool = True,
-                       _retry: bool = True):
+                       _retry: bool = True, _probe: bool = False):
+        if signed and self.ip_blocked and not _probe:
+            # IP whitelist disi: BingX'e gitmeden reddet (sayaca yazilmaz)
+            raise BingXError(IP_NOT_WHITELISTED, f"IP {self.ip_blocked_ip or '?'} whitelist disi, istek atilmadi", path)
         if signed:
             await self.sync_time()
-        url = self._signed_url(path, params or {}) if signed else f"{self.base_url}{path}"
+        if signed:
+            url = self._signed_url(path, params or {})
+        else:
+            q = "&".join(f"{k}={quote(self._val(v), safe='')}" for k, v in (params or {}).items() if v is not None)
+            url = f"{self.base_url}{path}" + (f"?{q}" if q else "")
         headers = {"X-BX-APIKEY": self.api_key} if signed else {}
         self.requests += 1
         try:
@@ -119,9 +169,14 @@ class BingXTradeClient:
             if signed and _retry and "timestamp" in str(msg).lower():
                 # Saat kaymis: farki yeniden olc, istegi bir kez tekrarla (hata sayaca yazilmaz)
                 await self.sync_time(force=True)
-                return await self._request(method, path, params, signed, _retry=False)
+                return await self._request(method, path, params, signed, _retry=False, _probe=_probe)
+            if str(code) == IP_NOT_WHITELISTED:
+                self._mark_ip_blocked(str(msg))
+                raise BingXError(code, msg, path)
             self.errors.append(time.monotonic())
             raise BingXError(code, msg, path)
+        if signed:
+            self._clear_ip_blocked()
         return body.get("data")
 
     # ── herkese acik ──
@@ -146,6 +201,14 @@ class BingXTradeClient:
                 continue
         self._specs, self._specs_at = out, time.monotonic()
         return out
+
+    async def ticker_price(self, symbol: str) -> float | None:
+        """Son islem fiyati (imzasiz; demo adresinde demonun kendi fiyati -- dolum o fiyattan)."""
+        data = await self._request("GET", "/openApi/swap/v2/quote/price", {"symbol": symbol}, signed=False)
+        try:
+            return float((data or {}).get("price")) if isinstance(data, dict) else None
+        except (TypeError, ValueError):
+            return None
 
     # ── hesap ──
     async def balance(self):

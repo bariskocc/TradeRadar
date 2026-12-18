@@ -1077,6 +1077,8 @@ async def _auto_trade_card(db: AsyncSession) -> dict | None:
     rows = st["rows"]
     if st["paused"]:
         state, tone = "Paused", "warn"
+    elif st.get("ip_blocked"):
+        state, tone = "Waiting for IP", "warn"
     elif st["running"]:
         state, tone = "Running", "ok"
     elif st["enabled"]:
@@ -1084,7 +1086,8 @@ async def _auto_trade_card(db: AsyncSession) -> dict | None:
     else:
         state, tone = "Off", "off"
     return {
-        "state": state, "tone": tone, "demo": st["demo"], "pause_reason": st["pause_reason"],
+        "state": state, "tone": tone, "demo": st["demo"],
+        "pause_reason": st["pause_reason"] or (f"IP {st.get('ip_blocked_ip') or '?'} not in BingX API whitelist (VPN?) — retrying every 5 min" if st.get("ip_blocked") else ""),
         "balance": st["balance"], "capital": st["capital"], "pnl": st["pnl_total"],
         "margin_used": st["margin_used"], "margin_cap": st["margin_cap"],
         "n_open": sum(1 for r in rows if r.status == "open"),

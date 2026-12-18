@@ -47,6 +47,7 @@
                         {% if not st.configured %}<span class="ml-1 font-semibold text-yellow-400">No API key in .env</span>
                         {% elif not st.flag %}<span class="ml-1 font-semibold text-gray-300">Off (AUTO_TRADE_ENABLED=0)</span>
                         {% elif st.paused %}<span class="ml-1 font-semibold text-red-400">Paused</span>{% if st.pause_reason %} <span class="text-gray-500">— {{ st.pause_reason }}</span>{% endif %}
+                        {% elif st.ip_blocked %}<span class="ml-1 font-semibold text-amber-400">Waiting for IP</span> <span class="text-gray-500">— {{ st.ip_blocked_ip or '?' }} not in the API key whitelist (VPN?) since {{ st.ip_blocked_since|fmt_date_tsi }}; retrying every 5 min, resumes by itself</span>
                         {% elif st.running %}<span class="ml-1 font-semibold text-green-400">Running</span>
                         {% else %}<span class="ml-1 font-semibold text-yellow-400">Enabled, starts after restart</span>{% endif %}
                     </div>
